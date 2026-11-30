@@ -376,7 +376,7 @@ begin;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b6000000-0000-0000-0000-000000000007", "role": "authenticated"}', true);
 -- Cree is field crew in Lima: they read the whole team's schedule, every client and the jobs, as
--- the owner decided (20261119000100_crew_sees_team.sql), and none of Lima's in another company.
+-- the owner decided (202611190001001_crew_sees_team.sql), and none of Lima's in another company.
 select t60.check((select array_agg(v.title order by v.title) from public.visits v where v.company_id = :'lima') = '{Assess,"Crew visit",Mow,"No crew"}', 'crew read every visit on the schedule');
 select t60.check((select count(*) from public.clients where company_id = :'lima') = 4, 'and every client');
 select t60.check((select array_agg(title order by title) from public.jobs where company_id = :'lima') = '{"Someone else''s job","Weekly mowing"}', 'and every job (which holds no money)');

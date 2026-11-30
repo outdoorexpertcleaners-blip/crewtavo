@@ -18,7 +18,7 @@ const versions = files.map((f) => f.split("_")[0]);
 const last = files[files.length - 1];
 
 /** The database the runner finds: what's applied, and what each go at a migration's body throws. */
-const pg = vi.hoisted(() => ({ applied: [] as string[], errors: [] as Array<{ code: string; message: string }>, transactions: 0, lockTimeouts: [] as unknown[] }));
+const pg = vi.hoisted(() => ({ applied: [] as string[], names: {} as Record<string, string>, moved: [] as string[], errors: [] as Array<{ code: string; message: string }>, transactions: 0, lockTimeouts: [] as unknown[] }));
 
 vi.mock("postgres", () => ({
   default: () => {
@@ -26,6 +26,13 @@ vi.mock("postgres", () => ({
       const text = strings.join("?");
       if (text.includes("as ready")) return [{ ready: true }];
       if (text.includes("select version from")) return pg.applied.map((version) => ({ version }));
+      if (text.includes("update supabase_migrations.schema_migrations")) {
+        const [version, before, name] = values as string[];
+        if (!pg.applied.includes(before) || pg.names[before] !== name) return [];
+        pg.applied = pg.applied.map((v) => (v === before ? version : v));
+        pg.moved.push(`${before}>${version}`);
+        return [{ version }];
+      }
       if (text.includes("as folds")) return [{ folds: false }];
       if (text.includes("set_config('lock_timeout'")) pg.lockTimeouts.push(values[0]);
       return [];
@@ -70,7 +77,7 @@ let warn: ReturnType<typeof vi.spyOn>;
 let error: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  Object.assign(pg, { applied: versions, errors: [], transactions: 0, lockTimeouts: [] });
+  Object.assign(pg, { applied: versions, names: {}, moved: [], errors: [], transactions: 0, lockTimeouts: [] });
   vi.stubEnv("SUPABASE_DB_URL", "postgres://postgres:secret@db:5432/postgres");
   vi.stubEnv("CREWTAVO_MIGRATE_STATUS", statusFile);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -137,4 +144,32 @@ it("doesn't try a migration again when the migration itself is wrong", async () 
   pg.errors = [{ code: "23502", message: 'column "probe" of relation "clients" contains null values' }];
   expect(await migrate()).toEqual({ ok: false, firstInstall: false, problem: "migration_failed", detail: `${last}: column "probe" of relation "clients" contains null values` });
   expect(pg.transactions).toBe(1);
+});
+
+// Outdoor Expert's own migrations (15-digit versions) first had 14-digit ones, four of them the same
+// as Crewtavo files. A database that ran them that way is moved to the new versions, not run again.
+const ours = files.filter((f) => /^\d{15}_/.test(f)).map((f) => ({ file: f, version: f.split("_")[0], name: f.replace(/\.sql$/, "").split("_").slice(1).join("_") }));
+
+it("numbers Outdoor Expert's own migrations so none can be the same as a Crewtavo one", () => {
+  expect(ours.length).toBeGreaterThanOrEqual(12);
+  expect(new Set(versions).size).toBe(versions.length);
+  for (const { version } of ours) expect(version.endsWith("1")).toBe(true);
+});
+
+it("moves a database that ran our migrations under their old numbers, without running them again", async () => {
+  pg.applied = versions.map((v) => (v.length === 15 ? v.slice(0, -1) : v));
+  pg.names = Object.fromEntries(ours.map((o) => [o.version.slice(0, -1), o.name]));
+  expect(await migrate()).toEqual({ ok: true, firstInstall: false, applied: 0 });
+  expect(pg.moved).toEqual(ours.map((o) => `${o.version.slice(0, -1)}>${o.version}`));
+  expect(pg.transactions).toBe(0);
+  expect(log).toHaveBeenCalledWith("migrate: 20261117000100_brands_and_lead_stages is now 202611170001001");
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("leaves a Crewtavo migration that had the same old number alone", async () => {
+  pg.applied = [...versions.filter((v) => v !== "202611170001001"), "20261117000100"];
+  pg.names = { "20261117000100": "form_bot_checks" };
+  expect(await migrate()).toEqual({ ok: true, firstInstall: false, applied: 1, problem: "newer_database", detail: "1 newer migration, up to 20261117000100" });
+  expect(pg.moved).toEqual([]);
+  expect(log).toHaveBeenCalledWith("migrate: applied 202611170001001_brands_and_lead_stages.sql");
 });

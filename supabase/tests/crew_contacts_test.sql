@@ -1,7 +1,7 @@
 -- Database tests for what field crew read of clients' contacts, files and news
 -- (20261112000110_crew_contacts.sql): files and news only for their own work, while crew leads and
 -- the office read all of it. Contacts are every client's, as clients themselves are, since field
--- crew look any client up (20261119000100_crew_sees_team.sql).
+-- crew look any client up (202611190001001_crew_sees_team.sql).
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
 \set QUIET on

@@ -1,7 +1,7 @@
 /**
  * Settings → Client notifications, Jobber's list of what a business sends its clients by itself.
  * Each switch is one automation rule: the starter rule every business gets
- * (private.install_default_automations, latest in 20261119000200_on_my_way_from_the_tech.sql, and for a visit
+ * (private.install_default_automations, latest in 202611190002001_on_my_way_from_the_tech.sql, and for a visit
  * booked, moved or cancelled private.install_visit_notice_rules in
  * 20261113000510_visit_notice_rules.sql), so a deleted one comes back from the recipe here, word
  * for word.

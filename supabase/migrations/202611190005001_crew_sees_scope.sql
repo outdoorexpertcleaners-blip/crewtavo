@@ -1,6 +1,6 @@
 -- Field crew ("Employee") see the scope of work on every job, not only their own visits'.
 --
--- They see the whole team's schedule (20261119000100_crew_sees_team.sql) and need to know what each
+-- They see the whole team's schedule (202611190001001_crew_sees_team.sql) and need to know what each
 -- job is: the services and their descriptions from the estimate. job_scope gives exactly that and
 -- never a price (no unit_price, no totals, discount lines left out), so field crew are added to the
 -- roles that read any job's. Otherwise as 20261025002003_sub_field_app.sql: subs still read only

@@ -1,5 +1,5 @@
 /**
- * Sequences: GoHighLevel-style workflows (supabase/migrations/20261118000100_sequences.sql). A client
+ * Sequences: GoHighLevel-style workflows (supabase/migrations/202611180001001_sequences.sql). A client
  * goes through the steps one at a time; the engine (apps/api/src/services/sequences.ts) runs them.
  *
  * Steps, in order unless a step says where to go:

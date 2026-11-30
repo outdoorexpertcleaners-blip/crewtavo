@@ -9,7 +9,7 @@
 --
 -- What field crew read here gains two things:
 --   messages        a message with no client, as crew leads already do. Until now field crew read
---                   any client's (20261119000100_crew_sees_team.sql) but not those.
+--                   any client's (202611190001001_crew_sees_team.sql) but not those.
 --   unknown_texts   texts from a number nobody knows yet (a client texting from a new phone), so
 --                   the inbox is complete. Crew leads read them too now: they also see Messages.
 --                   Deleting them stays the office's, and attaching a number to a client stays with
@@ -21,7 +21,7 @@
 -- (messages_insert) is unchanged: field crew add notes, and the texts they send are written by the
 -- server. Subs read none of it (private.has_role never counts a sub).
 
--- Messages: as 20261119000100_crew_sees_team.sql, with field crew reading a message with no client
+-- Messages: as 202611190001001_crew_sees_team.sql, with field crew reading a message with no client
 -- too. The first two cases, which keep prices and the client's links with the office, are unchanged.
 drop policy if exists messages_read on public.messages;
 create policy messages_read on public.messages for select to authenticated using (

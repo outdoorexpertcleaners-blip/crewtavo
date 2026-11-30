@@ -192,7 +192,7 @@ select tmt.check(tmt.days(:'co', '2026-09-01', '2026-11-12') = '{}' and tmt.tile
   'so every money figure is zero for him');
 select tmt.check(tmt.to_invoice(:'co') = '{"Mow A","Mow B"}' and (select count(*) from public.jobs where id in (:'mow_a', :'mow_b')) = 2, 'he gets the jobs, which he can read anyway');
 
--- The crew: no money. They read the team's jobs (20261119000100_crew_sees_team.sql), which hold
+-- The crew: no money. They read the team's jobs (202611190001001_crew_sees_team.sql), which hold
 -- none, so the jobs to invoice are the same titles the operations manager gets.
 select tmt.as_user(:'cy');
 select tmt.check(tmt.days(:'co', '2026-09-01', '2026-11-12') = '{}' and tmt.tiles(:'co', '2026-11-12') = '0/0 0/0 0/0 | 0 0 0' and public.stripe_fees(:'co', '2026-01-01 00:00Z') = 0,

@@ -92,7 +92,7 @@ begin;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "fd210000-0000-0000-0000-00000000000a", "role": "authenticated"}', true);
 -- Field crew read the whole team's schedule, with every job, client and property
--- (20261119000100_crew_sees_team.sql); gate codes and changes stay with the people on a visit.
+-- (202611190001001_crew_sees_team.sql); gate codes and changes stay with the people on a visit.
 select tvp.check((select array_agg(title order by title) from public.visits) = '{"Grind the stump","Mow the lawn","Supply run"}', 'a crew member sees the whole team''s schedule');
 select tvp.check((select array_agg(title order by title) from public.jobs) = '{Stump,"Weekly mowing"}' and (select array_agg(display_name order by display_name) from public.clients) = '{"Mowed client","Other client"}'
   and (select array_agg(line1 order by line1) from public.properties) = '{"1 Lawn Ln","2 Other Rd"}', 'with every job, client and property');

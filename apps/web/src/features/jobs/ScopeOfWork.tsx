@@ -1,7 +1,7 @@
 /**
  * What the crew is doing on a job, from its line items: names, notes and quantities. With `prices`
  * (the team, not subs: the owner wants techs to see what the job is priced at), each line's price and
- * the job's total too, read from job_line_items (20261119000600_crew_sees_job_prices.sql).
+ * the job's total too, read from job_line_items (202611190006001_crew_sees_job_prices.sql).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/Skeleton";

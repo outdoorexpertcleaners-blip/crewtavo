@@ -125,6 +125,23 @@ try {
   const applied = new Set((await sql`select version from supabase_migrations.schema_migrations`).map((r) => r.version));
   firstInstall = applied.size === 0;
 
+  // Outdoor Expert's own migrations have 15-digit versions, which can never be the same as one of
+  // Crewtavo's 14-digit ones, so Crewtavo's files merge in later without being taken for ours. They
+  // first had 14-digit versions (four of them the same as Crewtavo files: 20261117000100,
+  // 20261117000200, 20261118000100, 20261118000200), and the version is that old one with a 1 on the
+  // end. A database that ran one under its old version is moved to the new one here, matched on its
+  // name too, so a Crewtavo migration that has that old version is never touched.
+  for (const file of files) {
+    const [version, ...rest] = file.replace(/\.sql$/, "").split("_");
+    const before = version.slice(0, -1);
+    if (version.length !== 15 || !version.endsWith("1") || applied.has(version) || !applied.has(before)) continue;
+    const moved = await sql`update supabase_migrations.schema_migrations set version = ${version} where version = ${before} and name = ${rest.join("_")} returning version`;
+    if (!moved.length) continue;
+    applied.delete(before);
+    applied.add(version);
+    console.log(`migrate: ${before}_${rest.join("_")} is now ${version}`);
+  }
+
   // Migrations the database holds that this build has no file for: a newer Crewtavo has already
   // updated it, and this one is older (its owner set the image back to an earlier version, Railway
   // rolled a deployment back, or an update failed part-way and the previous version restarted).

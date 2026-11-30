@@ -1,5 +1,5 @@
 -- Database tests for texts from unknown numbers (20261113000310_unknown_texts.sql): the server
--- keeps them, the whole team reads them (field crew too since 20261119000400_crew_reads_all_texts.sql),
+-- keeps them, the whole team reads them (field crew too since 202611190004001_crew_reads_all_texts.sql),
 -- the office deletes them, and attaching a number to a client (as their phone, or as a new
 -- contact) moves its texts onto that client's timeline.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
@@ -80,7 +80,7 @@ select t_ut.check((select count(*) = 4 from public.unknown_texts), 'an estimator
 delete from public.unknown_texts where phone_key = '5405550188';
 select t_ut.check((select count(*) = 4 from public.unknown_texts), 'but doesn''t delete them');
 select t_ut.as_user(:'finn');
--- The whole team reads them since 20261119000400_crew_reads_all_texts.sql (a client texting the crew
+-- The whole team reads them since 202611190004001_crew_reads_all_texts.sql (a client texting the crew
 -- from a new phone), but attaching and deleting stay as they were.
 select t_ut.check((select count(*) = 4 from public.unknown_texts), 'field crew read them too');
 delete from public.unknown_texts where phone_key = '5405550188';
@@ -96,7 +96,7 @@ rollback;
 \echo 'Messages with no client, for field crew'
 \o /dev/null
 
--- 20261119000400_crew_reads_all_texts.sql: field crew read a message with no client, as crew leads
+-- 202611190004001_crew_reads_all_texts.sql: field crew read a message with no client, as crew leads
 -- do, but a quote the business sent stays with the office and sales, as before.
 begin;
 insert into public.messages (company_id, client_id, channel, direction, status, body, related_type) values
