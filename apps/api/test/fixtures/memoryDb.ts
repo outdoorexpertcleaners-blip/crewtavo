@@ -43,10 +43,11 @@ export function memoryClient(source: MemoryDb | (() => MemoryDb), who: Row | (()
       let options: { onConflict?: string; ignoreDuplicates?: boolean } = {};
       let returning = false;
       let limit = Infinity;
+      let offset = 0;
       const rows = () => (world().tables[table] ??= []);
       const run = (): Row[] => {
         const db = world();
-        if (op === "select") return rows().filter((row) => filters.every((keep) => keep(row))).slice(0, limit).map((row) => ({ ...row }));
+        if (op === "select") return rows().filter((row) => filters.every((keep) => keep(row))).slice(offset, offset + limit).map((row) => ({ ...row }));
         if (op === "insert") {
           const added = (Array.isArray(payload) ? payload : [payload]).map((row) => ({ ...row }));
           rows().push(...added);
@@ -70,6 +71,12 @@ export function memoryClient(source: MemoryDb | (() => MemoryDb), who: Row | (()
         select: () => ((returning = true), builder),
         order: () => builder,
         limit: (n: number) => ((limit = n), builder),
+        range: (from: number, to: number) => ((offset = from), (limit = to - from + 1), builder),
+        // like(column, "cf:%"): % and _ as SQL reads them.
+        like: (column: string, pattern: string) => {
+          const re = new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".")}$`, "s");
+          return filters.push((row) => typeof row[column] === "string" && re.test(row[column])), builder;
+        },
         eq: (column: string, value: unknown) => (filters.push((row) => row[column] === value), builder),
         neq: (column: string, value: unknown) => (filters.push((row) => row[column] !== value), builder),
         in: (column: string, values: unknown[]) => (filters.push((row) => values.includes(row[column])), builder),

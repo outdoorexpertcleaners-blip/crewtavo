@@ -1,0 +1,800 @@
+/**
+ * Customer Factor (CF) and GoHighLevel (GHL), mirrored here every night as history to look at:
+ * the files the business's own backup saves each night (~/Business Backups/<date>/ on the office
+ * Mac) read into one plan, which the server applies quietly (import_cf_ghl,
+ * 202612010001001_cf_ghl_import.sql). Nothing in it is ever sent to anyone.
+ *
+ * The files, as CF's Import/Export screens and GHL's API v2 give them (November 2026):
+ *   cf-customers.csv                  every customer, one row each: "Id", "Customer Name", "Company
+ *                                     Name", "First Name", "Last Name", "Street Address", "City",
+ *                                     "State", "Zip Code", "Home Phone", "Work Phone", "Cell Phone",
+ *                                     "Alt. Phone", "Alt. Contact", "Email", "Notes", "Marketing
+ *                                     Method", "Date Added" (mm/dd/yy), "Referral"…
+ *   cf-customers-jobs-estimates.csv   the same people again ("Address" for the street), a row per job
+ *                                     service or estimate line. A job row has "Job Date" (mm/dd/yy;
+ *                                     12/31/69 for an on-hold job with no date), "Job Type", "Job
+ *                                     Details", "Price" and "Invoice Number" (an upcoming job has no
+ *                                     invoice cell at all). An estimate row has one cell more than the
+ *                                     header: the estimate, "MM/DD/YY <Job Type> <price>", sits under
+ *                                     "Status", and its real status is the extra cell after it.
+ *   cf-prospects.csv                  prospects, a row per estimate line: "Estimate Information" is
+ *                                     the estimate and "Status" its status (Pending Sent Only,
+ *                                     Pending Sent & Viewed, Open, Accepted & Schedulded [sic],
+ *                                     Accepted, Declined, Closed, or nothing). One with no estimate
+ *                                     stops two cells short.
+ *   cf-customers-archived.csv,        archived customers (as the jobs-and-estimates file) and
+ *   cf-prospects-archived.csv         prospects (as cf-prospects.csv).
+ *   ghl-contacts.json                 GHL's contacts: id, firstName, lastName, phone (E.164), email,
+ *                                     tags, dnd, dndSettings, source, customFields [{id, value}] (the
+ *                                     business's "Customer Factor ID" field holds C123 or P45).
+ *   ghl-opportunities.json            deals: id, contactId, pipelineId (one pipeline per brand),
+ *                                     pipelineStageId, status (open, won, lost, abandoned),
+ *                                     monetaryValue, source, createdAt.
+ *   ghl-opportunities.csv (optional)  the same deals with each stage's name, which says what the
+ *                                     stage ids are; without it the business's known stage ids are used.
+ *
+ * What comes of them:
+ *   - A client for each CF customer (active), prospect (lead) and archived one (archived), and for
+ *     each GHL contact that isn't in CF (a lead). CF's customer and prospect numbers are separate
+ *     series (customer 424 and prospect 424 are different people), so a CF ID is always "C424" or
+ *     "P424", as GHL's own Customer Factor ID field has it. Records are never merged by email alone:
+ *     many customers share one.
+ *   - CF's job rows for a customer on one past day are one completed job, a line for each service,
+ *     with one completed visit that day. On-hold rows (no date) and upcoming ones are counted, not
+ *     made into visits.
+ *   - CF's estimate lines for one person on one day are one quote: Pending → sent, Accepted → approved,
+ *     Declined or Closed → lost, Open or nothing → draft. Its brand follows its lines (lights when one
+ *     is a lighting job).
+ *   - A GHL deal that's open in a lead stage, for someone with no open quote in that brand, is a
+ *     request in that stage; one open in Quote Sent marks that person's latest open quote of the brand
+ *     as in Quote Sent. Won, lost and abandoned deals are history CF already has.
+ *   - GHL contacts tagged delete-me or test contact are left out; one that texted STOP or is on Do
+ *     Not Disturb comes in opted out of texts.
+ *
+ * Matching a client already in the app: by its source ID (what an earlier import made it from),
+ * then its CF ID, then its GHL contact ID, then its phone (last 10 digits, when only one client
+ * has it), then its email only when the incoming one has no phone and the email is only on one
+ * client. A client the app made itself is only linked (its CF and GHL IDs noted), never rewritten.
+ */
+import { PIPELINE_STAGES, isLeadStage, type Brand, type LeadStage, type PipelineStage } from "./pipeline";
+import { phoneE164 } from "./phone";
+import { proposalBrand } from "./proposal";
+import { phoneMatchKey } from "./recipients";
+
+// ---------------------------------------------------------------------------------------------
+// The business's GHL setup
+// ---------------------------------------------------------------------------------------------
+
+/** GHL's pipelines, one per brand. */
+export const GHL_PIPELINES: Readonly<Record<string, Brand>> = {
+  Z0btjmoPFIpKK50u0LdK: "washing",
+  "76ekPkjF8XzWkXiaWRZQ": "lights",
+};
+
+/** The stage ids the business's two pipelines had (November 2026), for when the deals' CSV isn't there to name them. */
+export const GHL_KNOWN_STAGES: Readonly<Record<string, string>> = {
+  "83ffaae9-d5c3-4177-8e14-ea6d68530610": "Inbound Lead",
+  "7d96d794-d78d-4c40-83f7-2482ed2d3442": "Quote Sent-Pending Approval",
+  "745d18cb-c24f-4241-9b4d-f2acb570e6b7": "Closed-Won",
+  "72affd88-104a-4253-9353-ef7a6a05d4bd": "Closed-Lost",
+  "b6006a48-026b-40f1-8e26-da1cf453c958": "Inbound Lead",
+  "ff5d58e9-9d39-45e3-8153-46219b76fcc2": "Hot Inbound Lead",
+  "04459de4-308a-4662-b017-760832bd0536": "In Person Estimate Booked",
+  "7059f9ea-fa93-422b-8677-1020b8f197e3": "Quote Sent-Pending Approval",
+  "553c8943-ac9d-4e21-a70b-28a1879d1a3d": "Closed-Won",
+  "6f5025cd-1ac7-41e9-bc46-b55e6e36b3a1": "Closed-Lost",
+  "5397a4f7-1e15-4586-bc3b-bfb2a96357a4": "Job Completed",
+};
+
+/** GHL's "Customer Factor ID" contact field. */
+export const GHL_CF_ID_FIELD = "6pTaFTjVk9q8oj8FJi9v";
+
+/** Contacts tagged these are tests or on their way out of GHL: they don't come in. */
+const SKIP_TAGS = ["delete-me", "test contact"];
+/** GHL's own workflow tags (estimate follow-up on/off): they say nothing about the person. */
+const WORKFLOW_TAG = /^efu-|^in quote followup$/i;
+/** A tag saying the person texted STOP. */
+const UNSUBSCRIBED_TAG = /unsubscribe/i;
+
+// ---------------------------------------------------------------------------------------------
+// Cells
+// ---------------------------------------------------------------------------------------------
+
+/** A CSV file as rows: quoted cells may hold commas, quotes ("") and new lines; \r\n or \n ends a row. */
+export function parseCfCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quoted) {
+      if (ch === '"' && source[i + 1] === '"') (field += '"'), i++;
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === "") quoted = true;
+    else if (ch === ",") row.push(field), (field = "");
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && source[i + 1] === "\n") i++;
+      row.push(field), (field = "");
+      rows.push(row), (row = []);
+    } else field += ch;
+  }
+  if (field !== "" || row.length) row.push(field), rows.push(row);
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+
+/** "11/25/25" (or 11/25/2025) as 2025-11-25; null for CF's empty date (12/31/69) or anything else. */
+export function cfDate(value: string | null | undefined): string | null {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec((value ?? "").trim());
+  if (!m) return null;
+  const year = m[3]!.length === 4 ? Number(m[3]) : 2000 + Number(m[3]);
+  if (year === 2069 || year === 1969 || year < 2000) return null;
+  const iso = `${year}-${m[1]!.padStart(2, "0")}-${m[2]!.padStart(2, "0")}`;
+  return new Date(`${iso}T00:00:00Z`).toISOString().slice(0, 10) === iso ? iso : null;
+}
+
+/** "1,250.00" or "-45" as a number of dollars; null when it isn't one. */
+export function cfMoney(value: string | null | undefined): number | null {
+  const text = (value ?? "").replace(/[$,\s]/g, "");
+  if (!/^-?\d*\.?\d+$/.test(text)) return null;
+  return Math.round(Number(text) * 100) / 100;
+}
+
+/** A phone number CF or GHL wrote, as E.164 (the first whole US number in it); null when there's none. */
+export function cfPhone(value: string | null | undefined): string | null {
+  const text = (value ?? "").trim();
+  if (!text) return null;
+  const whole = phoneE164(text);
+  if (whole) return whole;
+  const m = /(?:\+?1[\s.-]?)?\(?(\d{3})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?!\d)/.exec(text);
+  return m ? phoneE164(`${m[1]}${m[2]}${m[3]}`) : null;
+}
+
+const tidy = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+const lower = (value: string | null | undefined) => tidy(value).toLowerCase();
+const emailOf = (value: string | null | undefined) => {
+  const e = lower(value);
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? e : null;
+};
+
+/** A header as a key: lowercase letters and digits ("Marketing method" and "Marketing Method" read alike). */
+const headerKey = (header: string) => header.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function columns(headers: readonly string[]) {
+  const keys = headers.map(headerKey);
+  const index = (...names: string[]) => {
+    for (const name of names) {
+      const i = keys.indexOf(headerKey(name));
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
+  return { index, cell: (row: readonly string[], i: number) => (i >= 0 ? (row[i] ?? "").trim() : "") };
+}
+
+// ---------------------------------------------------------------------------------------------
+// CF estimates' and jobs' wording
+// ---------------------------------------------------------------------------------------------
+
+export type CfQuoteStatus = "draft" | "sent" | "approved" | "lost";
+
+/** CF's estimate status in the app's words: Pending → sent, Accepted → approved, Declined or Closed → lost, Open or nothing → draft. Null for one it doesn't know. */
+export function cfEstimateStatus(value: string | null | undefined): CfQuoteStatus | null {
+  const v = lower(value);
+  if (!v || v === "open") return "draft";
+  if (v.startsWith("pending")) return "sent";
+  if (v.startsWith("accepted")) return "approved";
+  if (v.startsWith("declined") || v.startsWith("closed")) return "lost";
+  return null;
+}
+
+/** "11/25/25 Driveway Cleaning 325.00": the day, the job type and the price (null when the end isn't one). */
+export function cfEstimateLine(value: string): { date: string | null; jobType: string; price: number | null } | null {
+  const m = /^(\d{1,2}\/\d{1,2}\/\d{2,4})\s+(.*)$/.exec(tidy(value));
+  if (!m) return null;
+  const rest = m[2]!;
+  const last = /^(.*?)\s+(-?[\d,]*\.?\d+)$/.exec(rest);
+  return last && cfMoney(last[2]) !== null
+    ? { date: cfDate(m[1]), jobType: tidy(last[1]), price: cfMoney(last[2]) }
+    : { date: cfDate(m[1]), jobType: tidy(rest), price: null };
+}
+
+/** A job type as the price list spells it when it's the same words in another case; else as CF has it, spaces tidied. */
+export function priceListName(jobType: string, priceList: ReadonlyMap<string, string>): string {
+  const name = tidy(jobType);
+  return priceList.get(name.toLowerCase()) ?? name;
+}
+
+const ORDER: Record<CfQuoteStatus, number> = { approved: 4, sent: 3, draft: 2, lost: 1 };
+
+// ---------------------------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------------------------
+
+export interface CfGhlFiles {
+  "cf-customers.csv"?: string;
+  "cf-customers-jobs-estimates.csv"?: string;
+  "cf-prospects.csv"?: string;
+  "cf-customers-archived.csv"?: string;
+  "cf-prospects-archived.csv"?: string;
+  "ghl-contacts.json"?: string;
+  "ghl-opportunities.json"?: string;
+  "ghl-opportunities.csv"?: string;
+}
+export const CF_GHL_FILES = [
+  "cf-customers.csv", "cf-customers-jobs-estimates.csv", "cf-prospects.csv", "cf-customers-archived.csv", "cf-prospects-archived.csv",
+  "ghl-contacts.json", "ghl-opportunities.json", "ghl-opportunities.csv",
+] as const satisfies ReadonlyArray<keyof CfGhlFiles>;
+export type CfGhlFileName = (typeof CF_GHL_FILES)[number];
+
+/** A client already in the app, as much as matching needs. */
+export interface CfGhlExistingClient {
+  id: string;
+  phone: string | null;
+  email: string | null;
+  custom_fields: Record<string, unknown> | null;
+}
+
+export interface PlanLine { name: string; description: string | null; quantity: number; unit_price: number }
+export interface PlanAddress { line1: string; line2: string | null; city: string | null; region: string | null; postal_code: string | null }
+
+export interface PlanClient {
+  /** What it's made from: "cf:C123", "cf:P45" or "ghl:<contact id>". */
+  source_id: string;
+  /** The client already in the app it is, and how that was told. */
+  id: string | null;
+  matched_by: "source" | "cf_id" | "ghl_id" | "phone" | "email" | null;
+  /** Made by an earlier import (so this one keeps it up to date), rather than by the app. */
+  owned: boolean;
+  display_name: string;
+  company_name: string | null;
+  phone: string | null;
+  email: string | null;
+  notes: string | null;
+  lead_source: string | null;
+  status: "active" | "lead" | "archived";
+  tags: string[];
+  sms_opt_out: boolean;
+  created_on: string | null;
+  custom: { cf_id: string | null; ghl_contact_id: string | null; cf_date_added: string | null };
+  property: PlanAddress | null;
+}
+
+export interface PlanQuote {
+  source_id: string;
+  client_source_id: string;
+  title: string;
+  status: CfQuoteStatus;
+  cf_status: string;
+  brand: Brand;
+  created_on: string;
+  pipeline_stage: PipelineStage | null;
+  lines: PlanLine[];
+}
+
+export interface PlanJob {
+  source_id: string;
+  client_source_id: string;
+  title: string;
+  brand: Brand;
+  done_on: string;
+  invoice_numbers: string[];
+  lines: PlanLine[];
+}
+
+export interface PlanRequest {
+  source_id: string;
+  client_source_id: string;
+  title: string;
+  details: string;
+  brand: Brand;
+  stage: LeadStage;
+  created_on: string | null;
+}
+
+export interface CfGhlPlan {
+  clients: PlanClient[];
+  quotes: PlanQuote[];
+  jobs: PlanJob[];
+  requests: PlanRequest[];
+  /** Whether GHL's deals came, so a request whose deal is no longer open can be closed. */
+  has_deals: boolean;
+  /** What isn't brought in, counted. */
+  left_out: {
+    on_hold_job_rows: number;
+    upcoming_job_rows: number;
+    skipped_contacts: number;
+    closed_deals: number;
+    deals_with_a_quote: number;
+    rows_without_an_id: number;
+  };
+  /** Quotes made from estimate lines of one day whose CF statuses differ: each is as the furthest along of them. */
+  mixed_status_quotes: number;
+  /** Things worth a look, by CF ID or GHL id (never a name). */
+  problems: string[];
+}
+
+export interface CfGhlOptions {
+  existing?: readonly CfGhlExistingClient[];
+  /** The price list's names, to spell CF's job types the same. */
+  priceList?: readonly string[];
+  /** Today where the business is (YYYY-MM-DD): jobs after it are upcoming. */
+  today: string;
+}
+
+interface CfPerson {
+  cfId: string;
+  kind: "C" | "P";
+  archived: boolean;
+  row: Record<string, string>;
+}
+
+/** The cells a person's row has, by the names both CF files use. */
+function personCells(headers: readonly string[], row: readonly string[]): Record<string, string> {
+  const c = columns(headers);
+  const get = (...names: string[]) => c.cell(row, c.index(...names));
+  return {
+    id: get("Id"),
+    name: get("Customer Name", "Prospect Name"),
+    company: get("Company Name"),
+    first: get("First Name"),
+    last: get("Last Name"),
+    street: get("Street Address", "Address"),
+    street2: get("Address 2"),
+    city: get("City"),
+    state: get("State"),
+    zip: get("Zip Code"),
+    home: get("Home Phone"),
+    work: get("Work Phone"),
+    cell: get("Cell Phone"),
+    alt: get("Alt. Phone"),
+    altContact: get("Alt. Contact"),
+    email: get("Email"),
+    notes: get("Notes"),
+    marketing: get("Marketing Method"),
+    added: get("Date Added", "Date Prospect Added"),
+    referral: get("Referral"),
+  };
+}
+
+/** Builds the plan from the night's files. Pure: the same files and clients give the same plan. */
+export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhlPlan {
+  const problems: string[] = [];
+  const leftOut = { on_hold_job_rows: 0, upcoming_job_rows: 0, skipped_contacts: 0, closed_deals: 0, deals_with_a_quote: 0, rows_without_an_id: 0 };
+  const priceList = new Map((options.priceList ?? []).map((n) => [tidy(n).toLowerCase(), tidy(n)]));
+
+  // ---- CF people -----------------------------------------------------------------------------
+  const people = new Map<string, CfPerson>();
+  const estimateLines: Array<{ cfId: string; date: string; jobType: string; price: number; status: CfQuoteStatus; cfStatus: string }> = [];
+  const jobRows: Array<{ cfId: string; date: string; jobType: string; details: string; price: number; invoice: string }> = [];
+
+  const addPerson = (kind: "C" | "P", archived: boolean, cells: Record<string, string>, replace: boolean) => {
+    const cfId = `${kind}${cells.id}`;
+    const had = people.get(cfId);
+    // A live record wins over its archived copy; the plain customers file wins over its jobs file.
+    if (!had || (replace && !(had.archived === false && archived))) people.set(cfId, { cfId, kind, archived, row: cells });
+    return cfId;
+  };
+
+  // Whose jobs and estimates came from which file: a person in two files (live and archived) has them once.
+  const historyFrom = new Map<string, CfGhlFileName>();
+  const readPeople = (name: CfGhlFileName, kind: "C" | "P", archived: boolean, withHistory: boolean, isMaster: boolean) => {
+    const text = files[name as keyof CfGhlFiles];
+    if (!text) return;
+    const [headers, ...rows] = parseCfCsv(text);
+    if (!headers) return;
+    const c = columns(headers);
+    const statusAt = c.index("Status");
+    const infoAt = c.index("Estimate Information");
+    const jobDate = c.index("Job Date");
+    const jobType = c.index("Job Type");
+    const jobDetails = c.index("Job Details");
+    const price = c.index("Price");
+    const invoice = c.index("Invoice Number");
+    for (const row of rows) {
+      const cells = personCells(headers, row);
+      if (!/^\d+$/.test(cells.id ?? "")) {
+        leftOut.rows_without_an_id++;
+        continue;
+      }
+      const cfId = addPerson(kind, archived, cells, isMaster);
+      if (!withHistory) continue;
+      if ((historyFrom.get(cfId) ?? name) !== name) continue;
+      historyFrom.set(cfId, name);
+      // An estimate: the prospects files say it under "Estimate Information" with its status after;
+      // the customers' files have one cell more than the header, the estimate under "Status" and its
+      // status in that extra cell.
+      let estimate = "";
+      let status = "";
+      if (row.length > headers.length && statusAt >= 0) {
+        estimate = (row[statusAt] ?? "").trim();
+        status = (row[row.length - 1] ?? "").trim();
+      } else if (infoAt >= 0 && /^\d{1,2}\/\d{1,2}\/\d{2}/.test((row[infoAt] ?? "").trim())) {
+        estimate = (row[infoAt] ?? "").trim();
+        status = c.cell(row, statusAt);
+      }
+      if (estimate) {
+        const line = cfEstimateLine(estimate);
+        const mapped = cfEstimateStatus(status);
+        if (!line || !line.date) {
+          problems.push(`${cfId}: an estimate line CF wrote as "${estimate.replace(/\d{3,}/g, "…").slice(0, 60)}" isn't one this can read`);
+          continue;
+        }
+        if (!mapped) problems.push(`${cfId}: estimate status "${status}" isn't one CF had before, so it came in as a draft`);
+        if (line.price === null) problems.push(`${cfId}: an estimate line on ${line.date} has no price, so it came in at $0`);
+        estimateLines.push({ cfId, date: line.date, jobType: priceListName(line.jobType, priceList), price: line.price ?? 0, status: mapped ?? "draft", cfStatus: status });
+        continue;
+      }
+      // A job service.
+      const type = c.cell(row, jobType);
+      const day = c.cell(row, jobDate);
+      if (jobDate < 0 || (!type && !day)) continue;
+      const date = cfDate(day);
+      if (!date) {
+        leftOut.on_hold_job_rows++;
+        continue;
+      }
+      if (date > options.today) {
+        leftOut.upcoming_job_rows++;
+        continue;
+      }
+      const amount = cfMoney(c.cell(row, price));
+      if (amount === null) problems.push(`${cfId}: a job on ${date} has no price, so it came in at $0`);
+      jobRows.push({
+        cfId, date, jobType: priceListName(type || "Job", priceList), details: (row[jobDetails] ?? "").trim(), price: amount ?? 0, invoice: c.cell(row, invoice),
+      });
+    }
+  };
+  readPeople("cf-customers.csv", "C", false, false, true);
+  readPeople("cf-customers-jobs-estimates.csv", "C", false, true, false);
+  readPeople("cf-customers-archived.csv", "C", true, true, true);
+  readPeople("cf-prospects.csv", "P", false, true, true);
+  readPeople("cf-prospects-archived.csv", "P", true, true, true);
+
+  // ---- GHL -----------------------------------------------------------------------------------
+  type GhlContact = {
+    id: string; firstName?: string | null; lastName?: string | null; contactName?: string | null; companyName?: string | null;
+    phone?: string | null; email?: string | null; tags?: string[] | null; dnd?: boolean | null;
+    dndSettings?: Record<string, { status?: string } | null> | null; source?: string | null; dateAdded?: string | null;
+    address?: string | null; city?: string | null; state?: string | null; postalCode?: string | null;
+    customFields?: Array<{ id?: string; value?: unknown }> | null;
+  };
+  type GhlDeal = {
+    id: string; contactId?: string | null; pipelineId?: string | null; pipelineStageId?: string | null; status?: string | null;
+    monetaryValue?: number | null; source?: string | null; createdAt?: string | null; name?: string | null;
+  };
+  const readJson = <T>(name: CfGhlFileName): T[] => {
+    const text = files[name as keyof CfGhlFiles];
+    if (!text) return [];
+    try {
+      const data = JSON.parse(text) as unknown;
+      const list = Array.isArray(data) ? data : data && typeof data === "object" ? Object.values(data as Record<string, unknown>).find(Array.isArray) : null;
+      return Array.isArray(list) ? (list.filter((x) => x && typeof x === "object" && typeof (x as { id?: unknown }).id === "string") as T[]) : [];
+    } catch {
+      problems.push(`${name} isn't JSON this can read, so it was left out`);
+      return [];
+    }
+  };
+  const contacts = readJson<GhlContact>("ghl-contacts.json");
+  const deals = readJson<GhlDeal>("ghl-opportunities.json");
+  const stageNames = new Map(Object.entries(GHL_KNOWN_STAGES));
+  if (files["ghl-opportunities.csv"]) {
+    // The deals' CSV names each deal's stage: with the JSON's stage ids, that names every stage used.
+    const [headers, ...rows] = parseCfCsv(files["ghl-opportunities.csv"]);
+    const c = columns(headers ?? []);
+    const byDeal = new Map(rows.map((r) => [c.cell(r, c.index("id")), c.cell(r, c.index("stage"))]));
+    for (const d of deals) {
+      const name = byDeal.get(d.id);
+      if (d.pipelineStageId && name && name !== d.pipelineStageId) stageNames.set(d.pipelineStageId, name);
+    }
+  }
+
+  // ---- Clients -------------------------------------------------------------------------------
+  const clients = new Map<string, PlanClient>();
+  const cfPhone10 = new Map<string, string[]>();
+  const cfEmails = new Map<string, string[]>();
+  for (const p of people.values()) {
+    const r = p.row;
+    const cell = cfPhone(r.cell);
+    const home = cfPhone(r.home);
+    const primary = cell ?? home ?? cfPhone(r.work) ?? cfPhone(r.alt);
+    const others = ([["Home", r.home], ["Work", r.work], ["Cell", r.cell], ["Alt.", r.alt]] as const)
+      .filter(([, v]) => tidy(v) && cfPhone(v) !== primary)
+      .map(([label, v]) => `${label} ${tidy(v)}`);
+    const name = tidy(r.name) || tidy(`${r.first ?? ""} ${r.last ?? ""}`) || tidy(r.company) || `Customer Factor ${p.cfId}`;
+    const notes = [
+      tidy(r.notes) ? r.notes!.trim() : null,
+      others.length ? `Other phones: ${others.join(", ")}` : null,
+      tidy(r.altContact) ? `Other contact: ${tidy(r.altContact)}` : null,
+      tidy(r.referral) ? `Referred by: ${tidy(r.referral)}` : null,
+    ].filter(Boolean).join("\n");
+    const added = cfDate(r.added);
+    clients.set(`cf:${p.cfId}`, {
+      source_id: `cf:${p.cfId}`,
+      id: null, matched_by: null, owned: false,
+      display_name: name.slice(0, 200),
+      company_name: tidy(r.company) || null,
+      phone: primary,
+      email: emailOf(r.email),
+      notes: notes || null,
+      lead_source: tidy(r.marketing) || null,
+      status: p.archived ? "archived" : p.kind === "C" ? "active" : "lead",
+      tags: [],
+      sms_opt_out: false,
+      created_on: added,
+      custom: { cf_id: p.cfId, ghl_contact_id: null, cf_date_added: added },
+      property: tidy(r.street) && !/^\d+$/.test(tidy(r.street))
+        ? { line1: tidy(r.street).slice(0, 200), line2: tidy(r.street2) || null, city: tidy(r.city) || null, region: tidy(r.state) || null, postal_code: tidy(r.zip) || null }
+        : null,
+    });
+    const key = phoneMatchKey(primary);
+    if (key) cfPhone10.set(key, [...(cfPhone10.get(key) ?? []), `cf:${p.cfId}`]);
+    const email = emailOf(r.email);
+    if (email) cfEmails.set(email, [...(cfEmails.get(email) ?? []), `cf:${p.cfId}`]);
+  }
+
+  // GHL contacts: onto their CF record (by GHL's CF ID field, then phone, then a lone email), or a lead of their own.
+  const contactClient = new Map<string, string>();
+  for (const g of contacts) {
+    const tags = (g.tags ?? []).map(tidy).filter(Boolean);
+    if (tags.some((t) => SKIP_TAGS.includes(t.toLowerCase()))) {
+      leftOut.skipped_contacts++;
+      continue;
+    }
+    const optOut = Boolean(g.dnd) || Object.values(g.dndSettings ?? {}).some((s) => s?.status === "active" || s?.status === "permanent") || tags.some((t) => UNSUBSCRIBED_TAG.test(t));
+    const kept = tags.filter((t) => !WORKFLOW_TAG.test(t) && !UNSUBSCRIBED_TAG.test(t));
+    const phone = cfPhone(g.phone);
+    const email = emailOf(g.email);
+    const cfField = tidy(String((g.customFields ?? []).find((f) => f.id === GHL_CF_ID_FIELD)?.value ?? "")).toUpperCase();
+    let target = /^[CP]\d+$/.test(cfField) && clients.has(`cf:${cfField}`) ? `cf:${cfField}` : null;
+    if (!target && phone) {
+      const same = cfPhone10.get(phoneMatchKey(phone)) ?? [];
+      if (same.length === 1) target = same[0]!;
+    }
+    if (!target && !phone && email) {
+      const same = cfEmails.get(email) ?? [];
+      if (same.length === 1) target = same[0]!;
+    }
+    const linked = target ? clients.get(target)! : null;
+    if (linked && linked.custom.ghl_contact_id) {
+      problems.push(`GHL contact ${g.id} is the same person as ${linked.custom.cf_id} (GHL contact ${linked.custom.ghl_contact_id}), a duplicate in GHL; its tags were added there`);
+    }
+    if (linked) {
+      linked.custom.ghl_contact_id ??= g.id;
+      linked.tags = [...new Set([...linked.tags, ...kept])];
+      linked.sms_opt_out ||= optOut;
+      // CF is the master list: its phone and email stand, GHL's aren't added to them.
+      linked.lead_source ??= tidy(g.source) || null;
+      contactClient.set(g.id, linked.source_id);
+      continue;
+    }
+    if (/^[CP]\d+$/.test(cfField)) problems.push(`GHL contact ${g.id} says it's ${cfField}, which isn't in Customer Factor's files; it came in as a lead of its own`);
+    const name = tidy(g.contactName) || tidy(`${g.firstName ?? ""} ${g.lastName ?? ""}`) || tidy(g.companyName) || phone || email || "Lead from GoHighLevel";
+    const added = /^\d{4}-\d{2}-\d{2}/.test(g.dateAdded ?? "") ? g.dateAdded!.slice(0, 10) : null;
+    clients.set(`ghl:${g.id}`, {
+      source_id: `ghl:${g.id}`,
+      id: null, matched_by: null, owned: false,
+      display_name: name.slice(0, 200),
+      company_name: tidy(g.companyName) || null,
+      phone, email, notes: null,
+      lead_source: tidy(g.source) || null,
+      status: "lead",
+      tags: [...new Set(kept)],
+      sms_opt_out: optOut,
+      created_on: added,
+      custom: { cf_id: null, ghl_contact_id: g.id, cf_date_added: null },
+      property: tidy(g.address) ? { line1: tidy(g.address).slice(0, 200), line2: null, city: tidy(g.city) || null, region: tidy(g.state) || null, postal_code: tidy(g.postalCode) || null } : null,
+    });
+    contactClient.set(g.id, `ghl:${g.id}`);
+  }
+
+  matchExisting([...clients.values()], options.existing ?? []);
+
+  // ---- Quotes --------------------------------------------------------------------------------
+  const quoteGroups = new Map<string, typeof estimateLines>();
+  for (const l of estimateLines) {
+    const key = `cf:est:${l.cfId}:${l.date}`;
+    quoteGroups.set(key, [...(quoteGroups.get(key) ?? []), l]);
+  }
+  const quotes: PlanQuote[] = [];
+  let mixedStatuses = 0;
+  for (const [key, lines] of quoteGroups) {
+    const first = lines[0]!;
+    const status = lines.map((l) => l.status).reduce((a, b) => (ORDER[b] > ORDER[a] ? b : a));
+    // Two estimates on one day (one accepted, one still pending, say) are one quote, as the furthest along.
+    if (lines.some((l) => l.status !== first.status)) mixedStatuses++;
+    const planLines = lines.map((l) => ({ name: l.jobType.slice(0, 200), description: null, quantity: 1, unit_price: l.price }));
+    quotes.push({
+      source_id: key,
+      client_source_id: `cf:${first.cfId}`,
+      title: titleFor(planLines),
+      status,
+      cf_status: lines.find((l) => l.status === status)!.cfStatus || "Open",
+      brand: proposalBrand(planLines),
+      created_on: first.date,
+      pipeline_stage: null,
+      lines: planLines,
+    });
+  }
+
+  // ---- Jobs ----------------------------------------------------------------------------------
+  const jobGroups = new Map<string, typeof jobRows>();
+  for (const r of jobRows) {
+    const key = `cf:job:${r.cfId}:${r.date}`;
+    jobGroups.set(key, [...(jobGroups.get(key) ?? []), r]);
+  }
+  const jobs: PlanJob[] = [...jobGroups].map(([key, rows]) => {
+    const lines = rows.map((r) => ({ name: r.jobType.slice(0, 200), description: r.details ? r.details.slice(0, 1000) : null, quantity: 1, unit_price: r.price }));
+    return {
+      source_id: key,
+      client_source_id: `cf:${rows[0]!.cfId}`,
+      title: titleFor(lines),
+      brand: proposalBrand(lines),
+      done_on: rows[0]!.date,
+      invoice_numbers: [...new Set(rows.map((r) => r.invoice).filter(Boolean))],
+      lines,
+    };
+  });
+
+  // ---- GHL deals -----------------------------------------------------------------------------
+  const requests: PlanRequest[] = [];
+  const openQuotes = (client: string, brand: Brand) =>
+    quotes.filter((q) => q.client_source_id === client && q.brand === brand && (q.status === "sent" || q.status === "draft")).sort((a, b) => b.created_on.localeCompare(a.created_on));
+  for (const d of deals) {
+    const client = d.contactId ? contactClient.get(d.contactId) : undefined;
+    if (!client) continue;
+    if (d.status !== "open") {
+      leftOut.closed_deals++;
+      continue;
+    }
+    const brand = (d.pipelineId && GHL_PIPELINES[d.pipelineId]) || null;
+    if (!brand) {
+      problems.push(`GHL deal ${d.id} is in a pipeline this doesn't know, so it was left out`);
+      continue;
+    }
+    const stageName = (d.pipelineStageId && stageNames.get(d.pipelineStageId)) || "";
+    const stage = PIPELINE_STAGES.find((s) => s.label.toLowerCase() === stageName.toLowerCase())?.key ?? null;
+    if (!stage) {
+      problems.push(`GHL deal ${d.id} is in a stage this doesn't know (${d.pipelineStageId ?? "none"}), so it was left out`);
+      continue;
+    }
+    if (stage === "quote_sent") {
+      const latest = openQuotes(client, brand)[0];
+      if (latest) latest.pipeline_stage = "quote_sent";
+      else problems.push(`GHL deal ${d.id} is in Quote Sent, but ${client.replace(/^cf:/, "")} has no open estimate for it in Customer Factor`);
+      continue;
+    }
+    if (!isLeadStage(stage)) {
+      leftOut.closed_deals++;
+      continue;
+    }
+    if (openQuotes(client, brand).length) {
+      leftOut.deals_with_a_quote++;
+      continue;
+    }
+    const value = typeof d.monetaryValue === "number" && d.monetaryValue > 0 ? `, worth $${d.monetaryValue.toFixed(2)}` : "";
+    requests.push({
+      source_id: `ghl:opp:${d.id}`,
+      client_source_id: client,
+      title: brand === "lights" ? "Christmas lights lead" : "Washing lead",
+      details: `From GoHighLevel: ${stageName}${tidy(d.source) ? `, from ${tidy(d.source)}` : ""}${value}.`,
+      brand,
+      stage,
+      created_on: /^\d{4}-\d{2}-\d{2}/.test(d.createdAt ?? "") ? d.createdAt!.slice(0, 10) : null,
+    });
+  }
+
+  return {
+    clients: [...clients.values()],
+    quotes,
+    jobs,
+    requests,
+    has_deals: Boolean(files["ghl-opportunities.json"]) && deals.length > 0,
+    left_out: leftOut,
+    mixed_status_quotes: mixedStatuses,
+    problems,
+  };
+}
+
+/** A quote's or job's title from its lines: "House Washing, Driveway Cleaning". */
+function titleFor(lines: readonly PlanLine[]): string {
+  const names = [...new Set(lines.map((l) => l.name))];
+  const title = names.join(", ");
+  return (title.length > 200 ? `${title.slice(0, 197)}...` : title) || "Customer Factor work";
+}
+
+/**
+ * Finds each incoming client among those already in the app: by source ID, CF ID, GHL contact ID,
+ * then a phone only one client has (here and in the files), then an email only one has, for one
+ * with no phone. Each client here is matched at most once.
+ */
+function matchExisting(plan: PlanClient[], existing: readonly CfGhlExistingClient[]) {
+  const field = (c: CfGhlExistingClient, key: string) => {
+    const v = c.custom_fields?.[key];
+    return typeof v === "string" && v ? v : null;
+  };
+  const claimed = new Set<string>();
+  const take = (p: PlanClient, c: CfGhlExistingClient | undefined, by: NonNullable<PlanClient["matched_by"]>) => {
+    if (!c || claimed.has(c.id) || p.id) return;
+    claimed.add(c.id);
+    p.id = c.id;
+    p.matched_by = by;
+    const source = field(c, "source_id") ?? "";
+    p.owned = source.startsWith("cf:") || source.startsWith("ghl:");
+  };
+  const index = (key: (c: CfGhlExistingClient) => string | null) => {
+    const map = new Map<string, CfGhlExistingClient[]>();
+    for (const c of existing) {
+      const k = key(c);
+      if (k) map.set(k, [...(map.get(k) ?? []), c]);
+    }
+    return map;
+  };
+  const one = (list: CfGhlExistingClient[] | undefined) => (list && list.length === 1 ? list[0] : undefined);
+  const bySource = index((c) => field(c, "source_id"));
+  const byCf = index((c) => field(c, "cf_id")?.toUpperCase() ?? null);
+  const byGhl = index((c) => field(c, "ghl_contact_id"));
+  const byPhone = index((c) => phoneMatchKey(c.phone) || null);
+  const byEmail = index((c) => emailOf(c.email));
+  // The strong matches first, for everyone, so a phone match can't take a client someone else is by ID.
+  for (const p of plan) take(p, one(bySource.get(p.source_id)), "source");
+  for (const p of plan) if (p.custom.cf_id) take(p, one(byCf.get(p.custom.cf_id)), "cf_id");
+  for (const p of plan) if (p.custom.ghl_contact_id) take(p, one(byGhl.get(p.custom.ghl_contact_id)) ?? one(bySource.get(`ghl:${p.custom.ghl_contact_id}`)), "ghl_id");
+  const planPhones = new Map<string, number>();
+  const planEmails = new Map<string, number>();
+  for (const p of plan) {
+    const k = phoneMatchKey(p.phone);
+    if (k) planPhones.set(k, (planPhones.get(k) ?? 0) + 1);
+    if (p.email) planEmails.set(p.email, (planEmails.get(p.email) ?? 0) + 1);
+  }
+  for (const p of plan) {
+    const k = phoneMatchKey(p.phone);
+    if (k && planPhones.get(k) === 1) take(p, one(byPhone.get(k)), "phone");
+  }
+  for (const p of plan) {
+    if (!p.phone && p.email && planEmails.get(p.email) === 1) take(p, one(byEmail.get(p.email)), "email");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a run would do
+// ---------------------------------------------------------------------------------------------
+
+export interface CfGhlSummary {
+  clients: { new: number; updated: number; linked: number };
+  quotes: { new: number; updated: number };
+  jobs: { new: number; updated: number };
+  requests: { new: number; updated: number };
+  left_out: CfGhlPlan["left_out"];
+  mixed_status_quotes: number;
+  problems: string[];
+}
+
+/** New and already-here counts: `known` holds the source IDs of the quotes, jobs and requests already in the app. */
+export function summarizeCfGhlPlan(plan: CfGhlPlan, known: ReadonlySet<string> = new Set()): CfGhlSummary {
+  const split = (list: ReadonlyArray<{ source_id: string }>) => {
+    const updated = list.filter((x) => known.has(x.source_id)).length;
+    return { new: list.length - updated, updated };
+  };
+  return {
+    clients: {
+      new: plan.clients.filter((c) => !c.id).length,
+      updated: plan.clients.filter((c) => c.id && c.owned).length,
+      linked: plan.clients.filter((c) => c.id && !c.owned).length,
+    },
+    quotes: split(plan.quotes),
+    jobs: split(plan.jobs),
+    requests: split(plan.requests),
+    left_out: plan.left_out,
+    mixed_status_quotes: plan.mixed_status_quotes,
+    problems: plan.problems,
+  };
+}
+
+/** Which of the night's files a file is, by its name (a folder's path in front of it is fine). Null for any other file. */
+export function cfGhlFileName(name: string): CfGhlFileName | null {
+  const base = name.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  return (CF_GHL_FILES as readonly string[]).includes(base) ? (base as CfGhlFileName) : null;
+}

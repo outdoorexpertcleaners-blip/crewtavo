@@ -254,6 +254,9 @@ const NOT_SIGNED_IN_ROUTES = [
   // Before anyone signs in.
   "GET /api/config", "GET /api/health", "GET /api/presets", "GET /api/setup", "POST /api/setup/owner",
   "POST /api/auth/email-link", "POST /api/auth/recover", ...PUBLIC_SUB_ROUTES,
+  // The nightly Customer Factor + GoHighLevel import (routes/cfGhlImport.ts): an owner or admin
+  // signed in (so never a sub), or the office Mac's import key, which opens nothing else.
+  "POST /api/import/cf-ghl",
   // Callbacks and webhooks, each checked its own way.
   "GET /api/apps/:provider/callback", "GET /api/railway/callback", "POST /api/webhooks/twilio", "POST /api/webhooks/quo/:company", "POST /api/webhooks/square/:company", "POST /api/webhooks/stripe", "POST /api/webhooks/stripe/:company",
   // Pages for people without an account, behind signed links: a sub's paperwork, the Client Hub,

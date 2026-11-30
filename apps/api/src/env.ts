@@ -118,6 +118,8 @@ export interface Vars {
   permissions: Permission[];
   /** For a sub's sign-in (role "subcontractor"): which sub it is. Null for the team. */
   subcontractorId: string | null;
+  /** The nightly import key a request came with (routes/cfGhlImport.ts), when it came with one. */
+  importKeyId?: string;
 }
 
 /** A request to the app gets the settings and, from server.ts, the connection it came in on. */

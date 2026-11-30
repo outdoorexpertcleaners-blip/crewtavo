@@ -59,6 +59,7 @@
     "./forms": "./src/forms.ts",
     "./markdown": "./src/markdown.ts",
     "./clientImport": "./src/clientImport.ts",
+    "./cfGhlImport": "./src/cfGhlImport.ts",
     "./customFields": "./src/customFields.ts",
     "./jobberExport": "./src/jobberExport.ts",
     "./jobberImport": "./src/jobberImport.ts",

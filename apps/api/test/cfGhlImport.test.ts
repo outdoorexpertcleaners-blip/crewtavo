@@ -1,0 +1,197 @@
+/**
+ * Bringing in the nightly Customer Factor + GoHighLevel files (routes/cfGhlImport.ts): who may (an
+ * owner or admin signed in, or the office Mac with the business's import key, which opens nothing
+ * else), what a dry run says (and that it writes nothing), how the plan reaches the database, and
+ * the owner's key: made, shown once, kept only as a hash, turned off. The database is in memory
+ * (fixtures/memoryDb.ts) and import_cf_ghl is acted out; supabase/tests/cf_ghl_import_test.sql covers
+ * the function itself. Every person and number here is made up.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
+import { sha256Hex } from "../src/lib/recovery";
+import { memoryDb, type MemoryDb, type Row } from "./fixtures/memoryDb";
+
+const world = vi.hoisted(() => ({ db: null as unknown as MemoryDb, who: { sub: "viewer" } as Record<string, unknown> }));
+vi.mock("../src/lib/supabase", async () => {
+  const { memoryClient } = await import("./fixtures/memoryDb");
+  return { adminClient: () => memoryClient(() => world.db), userClient: () => memoryClient(() => world.db, () => world.who), publishableKey: () => "key" };
+});
+const { app } = await import("../src/app");
+
+const env = {
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
+  SUPABASE_SECRET_KEY: "sb_secret_test",
+  ENCRYPTION_KEY: btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => i * 7))),
+  APP_URL: "https://ops.example.com",
+} as Env;
+const CO = "00000000-0000-4000-8000-0000000000f1";
+const OTHER = "00000000-0000-4000-8000-0000000000f2";
+const KEY = "oei_testkeytestkeytestkeytestkeytestkeytest1";
+
+const CUSTOMERS = "Id,Customer Name,Company Name,Salutation,First Name,Last Name,Street Address,Address 2,City,State,Zip Code,Home Phone,Work Phone,Cell Phone,Fax,Alt. Phone,Alt. Contact,Email,Notes,Marketing Method,Date Added,Star Rating,Customer Type,Referral,Send Preference: Email,Send Preference: Text";
+const FILES = {
+  "cf-customers.csv": `${CUSTOMERS}\r\n424,Ada Example,,,Ada,Example,10 Test Way,,Milton,GA,30004,,,404-555-0101,,,,ada@example.com,,Google,03/14/23,n/a,,,X,X\r\n`,
+  "cf-prospects.csv": "Id,Prospect Name,Company Name,Salutation,First Name,Last Name,Street Address,Address 2,City,State,Zip Code,Home Phone,Work Phone,Cell Phone,Fax,Email,Marketing Method,Date Prospect Added,Estimate Information,Status\r\n"
+    + "424,Dee Prospect,,,Dee,,20 Sample Rd,,Alpharetta,GA,30005,,,404-555-0105,,,,09/22/26,09/22/26 House Washing 700.00,Pending Sent Only\r\n",
+  "SUMMARY.txt": "Business backup",
+};
+
+/** What import_cf_ghl was asked, acted out: each row comes back new, with an id. */
+const imported: Array<{ kind: string; rows: Row[] }> = [];
+function seed(role = "owner") {
+  imported.length = 0;
+  world.who = { sub: "viewer" };
+  world.db = memoryDb({
+    memberships: [{ company_id: CO, user_id: "viewer", active: true, role, role_id: null, subcontractor_id: null }],
+    companies: [{ id: CO, timezone: "America/New_York", settings: {} }, { id: OTHER, timezone: "America/New_York", settings: {} }],
+    clients: [{ id: "app-1", company_id: CO, phone: "+14045550150", email: null, custom_fields: {} }],
+    services: [{ company_id: CO, name: "House Washing" }],
+    import_keys: [],
+    quotes: [], jobs: [], requests: [],
+  });
+  world.db.rpc.import_cf_ghl = (args) => {
+    imported.push({ kind: args.p_kind as string, rows: args.p_rows as Row[] });
+    if (args.p_kind === "close_requests") return { closed: 0 };
+    return (args.p_rows as Row[]).map((r, i) => ({ source_id: r.source_id, id: `${args.p_kind}-${i}`, new: true, changed: true }));
+  };
+}
+beforeEach(() => seed());
+afterEach(() => vi.unstubAllGlobals());
+
+const post = (body: unknown, auth = "Bearer token", path = "/api/import/cf-ghl") =>
+  app.request(path, { method: "POST", headers: { Authorization: auth, "X-Company-Id": CO, "Content-Type": "application/json" }, body: JSON.stringify(body) }, env);
+
+async function withKey(companyId = CO) {
+  world.db.tables.import_keys!.push({ id: "key-1", company_id: companyId, key_hash: await sha256Hex(KEY), hint: KEY.slice(-4), last_used_at: null });
+}
+
+describe("who may bring the files in", () => {
+  it("an owner or admin signed in", async () => {
+    for (const role of ["owner", "admin"]) {
+      seed(role);
+      expect((await post({ files: FILES, dry_run: true })).status).toBe(200);
+    }
+  });
+
+  it("not the rest of the team", async () => {
+    seed("office");
+    const res = await post({ files: FILES, dry_run: true });
+    expect(res.status).toBe(403);
+    expect(imported).toEqual([]);
+  });
+
+  it("the office Mac with the business's import key, for that business, and it notes when", async () => {
+    await withKey();
+    const res = await post({ files: FILES }, `Bearer ${KEY}`);
+    expect(res.status).toBe(200);
+    expect(imported.find((i) => i.kind === "clients")?.rows.map((r) => r.source_id)).toEqual(["cf:C424", "cf:P424"]);
+    expect(world.db.tables.import_keys![0]!.last_used_at).toBeTruthy();
+  });
+
+  it("brings the key's own business in, whatever business the request names", async () => {
+    await withKey(OTHER);
+    world.db.tables.clients!.push({ id: "other-1", company_id: OTHER, phone: "+14045550101", email: null, custom_fields: {} });
+    const res = await post({ files: FILES, dry_run: true }, `Bearer ${KEY}`);
+    expect(res.status).toBe(200);
+    // Ada matched the other business's client by phone, so it planned for that business.
+    expect((await res.json()).clients).toMatchObject({ new: 1, linked: 1 });
+  });
+
+  it("not with a wrong or turned-off key", async () => {
+    const res = await post({ files: FILES }, `Bearer ${KEY}`);
+    expect(res.status).toBe(401);
+    expect(imported).toEqual([]);
+  });
+
+  it("the key opens nothing else", async () => {
+    await withKey();
+    for (const [method, path] of [["GET", "/api/settings/sending"], ["GET", "/api/calendar-feed"], ["GET", "/api/import/cf-ghl/key"], ["POST", "/api/import/cf-ghl/key"], ["DELETE", "/api/import/cf-ghl/key"]]) {
+      world.who = {};
+      const res = await app.request(path!, { method, headers: { Authorization: `Bearer ${KEY}`, "X-Company-Id": CO } }, env);
+      expect(res.status, `${method} ${path}`).toBe(401);
+    }
+    expect(world.db.tables.import_keys).toHaveLength(1);
+  });
+});
+
+describe("a dry run", () => {
+  it("says what would come in and writes nothing", async () => {
+    await withKey();
+    const before = JSON.stringify(world.db.tables);
+    const res = await post({ files: FILES, dry_run: true }, `Bearer ${KEY}`);
+    const body = await res.json();
+    expect(body).toMatchObject({ dry_run: true, files: ["cf-customers.csv", "cf-prospects.csv"], ignored: ["SUMMARY.txt"], clients: { new: 2, updated: 0, linked: 0 }, quotes: { new: 1, updated: 0 } });
+    expect(imported).toEqual([]);
+    expect(JSON.stringify(world.db.tables)).toBe(before);
+    expect(world.db.rpcs.map((r) => r.fn)).not.toContain("import_cf_ghl");
+  });
+
+  it("also from the address, and from a form with a field per file", async () => {
+    const form = new FormData();
+    form.append("files", new File([FILES["cf-customers.csv"]], "2026-11-29/cf-customers.csv"));
+    const res = await app.request("/api/import/cf-ghl?dry_run=true", { method: "POST", headers: { Authorization: "Bearer token", "X-Company-Id": CO }, body: form }, env);
+    expect(await res.json()).toMatchObject({ dry_run: true, files: ["cf-customers.csv"], clients: { new: 1 } });
+    expect(imported).toEqual([]);
+  });
+
+  it("says so when none of the files is a backup file", async () => {
+    const res = await post({ files: { "notes.txt": "hi" }, dry_run: true });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("an import", () => {
+  it("brings clients in first, then their quotes with the clients' ids", async () => {
+    const res = await post({ files: FILES });
+    const body = await res.json();
+    expect(body).toMatchObject({ dry_run: false, clients: { new: 2, failed: 0 }, quotes: { new: 1 } });
+    const quotes = imported.find((i) => i.kind === "quotes")!.rows;
+    expect(quotes).toEqual([expect.objectContaining({ source_id: "cf:est:P424:2026-09-22", client_id: "clients-1", status: "sent" })]);
+    expect(quotes[0]).not.toHaveProperty("client_source_id");
+    // No GHL deals came, so no lead is closed for want of one.
+    expect(imported.some((i) => i.kind === "close_requests")).toBe(false);
+  });
+
+  it("reports a row the database couldn't bring in, and carries on", async () => {
+    world.db.rpc.import_cf_ghl = (args) => {
+      imported.push({ kind: args.p_kind as string, rows: args.p_rows as Row[] });
+      return (args.p_rows as Row[]).map((r, i) => (i === 0 ? { source_id: r.source_id, error: "something" } : { source_id: r.source_id, id: "x", new: false, changed: false }));
+    };
+    const body = await (await post({ files: FILES })).json();
+    expect(body.clients).toMatchObject({ failed: 1, unchanged: 1 });
+    expect(body.problems).toContain("cf:C424: something");
+    // Ada's client didn't come in, so neither do quotes for her; Dee's did.
+    expect(imported.find((i) => i.kind === "quotes")!.rows).toHaveLength(1);
+  });
+});
+
+describe("the nightly import key", () => {
+  it("the owner makes one, sees it once, and only its hash is kept", async () => {
+    const res = await app.request("/api/import/cf-ghl/key", { method: "POST", headers: { Authorization: "Bearer token", "X-Company-Id": CO } }, env);
+    expect(res.status).toBe(201);
+    const { key, hint } = await res.json();
+    expect(key).toMatch(/^oei_[A-Za-z0-9_-]{40,}$/);
+    const kept = world.db.tables.import_keys![0]!;
+    expect(kept.key_hash).toBe(await sha256Hex(key));
+    expect(JSON.stringify(world.db.tables)).not.toContain(key);
+    expect(hint).toBe(key.slice(-4));
+    const shown = await (await app.request("/api/import/cf-ghl/key", { headers: { Authorization: "Bearer token", "X-Company-Id": CO } }, env)).json();
+    expect(shown.key).toEqual({ hint, created_at: kept.created_at, last_used_at: null });
+    expect(JSON.stringify(shown)).not.toContain(key);
+  });
+
+  it("turned off, it stops working", async () => {
+    await withKey();
+    await app.request("/api/import/cf-ghl/key", { method: "DELETE", headers: { Authorization: "Bearer token", "X-Company-Id": CO } }, env);
+    expect(world.db.tables.import_keys).toEqual([]);
+    expect((await post({ files: FILES }, `Bearer ${KEY}`)).status).toBe(401);
+  });
+
+  it("is the owner's: an admin can import but not make one", async () => {
+    seed("admin");
+    const res = await app.request("/api/import/cf-ghl/key", { method: "POST", headers: { Authorization: "Bearer token", "X-Company-Id": CO } }, env);
+    expect(res.status).toBe(403);
+    expect(world.db.tables.import_keys).toEqual([]);
+  });
+});
