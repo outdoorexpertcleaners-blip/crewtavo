@@ -30,10 +30,21 @@ FILES = ["cf-customers.csv", "cf-customers-jobs-estimates.csv", "cf-prospects.cs
 
 
 def get_key() -> str | None:
-    """The import key from the Keychain, or None when there isn't one."""
+    """The import key from the Keychain, or None when there isn't one. Never printed.
+
+    A key copied by selecting it with the mouse can bring a line break or space along. The Keychain
+    then hands it back as hex instead of text, so that's turned back into text and trimmed.
+    """
     r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
                        capture_output=True, text=True)
-    return r.stdout.strip() or None
+    value = r.stdout.strip()
+    if value and len(value) % 2 == 0 and all(ch in "0123456789abcdefABCDEF" for ch in value):
+        try:
+            value = bytes.fromhex(value).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            pass
+    value = value.strip()
+    return value or None
 
 
 def has_key() -> bool:
