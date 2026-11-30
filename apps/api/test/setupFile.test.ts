@@ -1,9 +1,16 @@
 /**
  * The setup file (routes/setupFile.ts, services/setupFile.ts): the test site's setup downloaded and
- * brought in on an empty site reproduces it, a second time changes nothing, sequences and rules
- * arrive turned off, secrets, Settings → Sending, the team and customers never travel, only owners
- * and admins use it, and a file that isn't right is turned away in plain words. Everything here is
- * invented: the businesses, their numbers (555-01xx) and their emails (example.com).
+ * brought in on an empty site reproduces it, a second time changes nothing, new sequences and rules
+ * arrive turned off while the live site's own keep their on or off (and a sequence clients are
+ * partway through keeps its steps), a late fee or self-sending payment invoices are never switched
+ * on, secrets, Settings → Sending, the team and customers never travel, only owners and admins use
+ * it (with Apps, Automations, Subs or Invoices where the app asks for them), a failure part way
+ * leaves a template as it was, and a file that isn't right is turned away in plain words.
+ *
+ * The email and text functions below throw, but the in-memory database runs none of the database's
+ * triggers or hourly tasks: what would send by itself later (a rule or sequence left on, a late fee,
+ * self-sending invoices) is covered by checking what's written, in the tests that say so.
+ * Everything here is invented: the businesses, their numbers (555-01xx) and their emails (example.com).
  */
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
@@ -147,7 +154,7 @@ function liveSite(world: MemoryDb) {
   world.tables.number_sequences!.push({ company_id: LIVE, kind: "quote", next_value: 1 });
 }
 
-const TABLES = ["companies", "services", "service_materials", "custom_field_definitions", "contract_sections", "document_templates", "quotes", "quote_options", "quote_line_items", "checklist_templates", "checklist_template_services", "intake_forms", "website_forms", "sequences", "automation_rules", "integrations", "clients", "number_sequences"];
+const TABLES = ["companies", "services", "service_materials", "custom_field_definitions", "contract_sections", "document_templates", "quotes", "quote_options", "quote_line_items", "checklist_templates", "checklist_template_services", "intake_forms", "website_forms", "sequences", "automation_rules", "integrations", "clients", "number_sequences", "sequence_runs", "company_roles"];
 
 beforeEach(() => {
   current.world = memoryDb(Object.fromEntries(TABLES.map((t) => [t, []])));
@@ -231,7 +238,7 @@ describe("the setup file", () => {
     expect(preview.from.name).toBe("Test Site Cleaners");
     expect(area(preview, "services").added).toEqual(["House Washing", "Roof Cleaning", "Basic Roofline Package"]);
     expect(area(preview, "quote_templates").added).toEqual(["House wash + driveway"]);
-    // The live site's own starter rule is on: it's matched by its template and turned off.
+    // The live site's own starter rule is matched by its template and its wording updated; it stays on.
     expect(area(preview, "automations")).toMatchObject({ added: ["New lead alert"], changed: ["Tell clients their request came in"] });
     expect(area(preview, "company").notes).toContain("Your business name stays as it is on this site.");
 
@@ -268,9 +275,9 @@ describe("the setup file", () => {
     expect(rowsOf("number_sequences", LIVE)).toEqual([{ company_id: LIVE, kind: "quote", next_value: 1 }]);
     expect(current.world.tables.memberships!.filter((m) => m.company_id === LIVE)).toHaveLength(2);
 
-    // Sequences and rules arrive turned off, and the one that was on here is off now.
+    // New sequences and rules arrive turned off; the one that was on here is still on, so nothing waiting on it is called off.
     expect(rowsOf("sequences", LIVE).map((s) => s.enabled)).toEqual([false]);
-    expect(rowsOf("automation_rules", LIVE).map((r) => [r.name, r.enabled])).toEqual([["Tell clients their request came in", false], ["New lead alert", false]]);
+    expect(rowsOf("automation_rules", LIVE).map((r) => [r.name, r.enabled])).toEqual([["Tell clients their request came in", true], ["New lead alert", false]]);
     expect(rowsOf("automation_rules", LIVE)[0]!.actions).toEqual([{ type: "send_email", subject: "Got it", body: "Thanks, {{client.first_name}}." }]);
 
     // A second time: nothing to add or change, and nothing written.
@@ -299,12 +306,135 @@ describe("the setup file", () => {
     expect(after.find((s) => s.name === "Gutter Cleaning")).toBeTruthy();
   });
 
-  it("brings in sequences and rules turned off even when a hand-edited file says on", async () => {
+  it("brings in new sequences and rules turned off even when a hand-edited file says on, and leaves the live site's own as they were", async () => {
     const file = await download();
     const edited = { ...file, sequences: file.sequences.map((s) => ({ ...s, enabled: true })), automations: file.automations.map((r) => ({ ...r, enabled: true })) };
     await bringIn(edited, "apply");
     expect(rowsOf("sequences", LIVE).every((s) => s.enabled === false)).toBe(true);
-    expect(rowsOf("automation_rules", LIVE).every((r) => r.enabled === false)).toBe(true);
+    expect(rowsOf("automation_rules", LIVE).map((r) => [r.name, r.enabled])).toEqual([["Tell clients their request came in", true], ["New lead alert", false]]);
+  });
+
+  it("never turns off a sequence or rule that's on here, nor changes the steps of one clients are partway through", async () => {
+    const file = await download();
+    // The live site already has the dialing sequence, on, with a client partway through it, and the
+    // starter rule worded as the test site has it.
+    current.world.tables.sequences!.push({ ...current.world.tables.sequences![0]!, id: "live-s1", company_id: LIVE, enabled: true });
+    current.world.tables.sequence_runs!.push({ id: "run-1", company_id: LIVE, sequence_id: "live-s1", status: "active", step: 1 });
+    Object.assign(current.world.tables.automation_rules!.find((r) => r.id === "live-r1")!, { actions: [{ type: "send_email", subject: "Got it", body: "Thanks, {{client.first_name}}." }] });
+    const preview = await bringIn(file, "preview");
+    // On but otherwise the same: nothing to do.
+    expect(area(preview, "sequences")).toMatchObject({ added: [], changed: [], same: 1, failed: [] });
+    expect(area(preview, "automations")).toMatchObject({ added: ["New lead alert"], changed: [], same: 1 });
+    await bringIn(file, "apply");
+    expect(current.world.tables.sequences!.find((s) => s.id === "live-s1")!.enabled).toBe(true);
+    expect(current.world.tables.automation_rules!.find((r) => r.id === "live-r1")!.enabled).toBe(true);
+    expect(current.world.tables.sequence_runs![0]).toMatchObject({ status: "active", step: 1 });
+
+    // The test site changes the sequence's steps: while the client is partway through, the live one's stay as they are.
+    const steps = [{ kind: "text", body: "Hello again." }, { kind: "end" }];
+    const changed = { ...file, sequences: file.sequences.map((s) => ({ ...s, steps, send_window: { days: [1, 2, 3], start: "10:00", end: "16:00" } })) };
+    const summary = await bringIn(changed, "apply");
+    expect(area(summary, "sequences").failed).toEqual([{ name: "PW Dialing", error: "Clients are partway through it here, so its steps are left as they are. Bring the file in again once they've finished, or change it under Sequences." }]);
+    expect(current.world.tables.sequences!.find((s) => s.id === "live-s1")).toMatchObject({ enabled: true, steps: current.world.tables.sequences![0]!.steps });
+    // Once they've finished, it's updated, and still on.
+    current.world.tables.sequence_runs![0]!.status = "done";
+    expect(area(await bringIn(changed, "apply"), "sequences").changed).toEqual(["PW Dialing"]);
+    expect(current.world.tables.sequences!.find((s) => s.id === "live-s1")).toMatchObject({ enabled: true, steps });
+  });
+
+  it("never switches on a late fee or self-sending payment invoices, and never carries who a client's contacts hear from", async () => {
+    const test = current.world.tables.companies!.find((c) => c.id === TEST)!;
+    Object.assign(test.settings, { late_fee: { type: "percent", amount: 5, grace_days: 10 }, payment_schedule: { send: true }, contact_messages: { enabled: true, pending: false } });
+    const file = await download();
+    expect(file.settings).not.toHaveProperty("contact_messages");
+    expect(file.settings.late_fee).toEqual({ type: "percent", amount: 5, grace_days: 10 });
+    const preview = await bringIn(file, "preview");
+    expect(area(preview, "settings").notes).toEqual([
+      "Late fee is on in the file but off here, so it stays off: it charges or emails clients by itself. Turn it on under Settings → Company if you want it on this site.",
+      "Send scheduled payments to clients by themselves is on in the file but off here, so it stays off: it charges or emails clients by itself. Turn it on under Settings → Company → Quotes and payments if you want it on this site.",
+    ]);
+    expect([...area(preview, "settings").added, ...area(preview, "settings").changed]).not.toContain("Late fee");
+    await bringIn(file, "apply");
+    const live = () => current.world.tables.companies!.find((c) => c.id === LIVE)!.settings;
+    expect(live()).not.toHaveProperty("late_fee");
+    expect(live()).not.toHaveProperty("payment_schedule");
+    expect(live()).not.toHaveProperty("contact_messages");
+    // Even a hand-edited file can't bring who a client's contacts hear from.
+    await bringIn({ ...file, settings: { ...file.settings, contact_messages: { enabled: true } } }, "apply");
+    expect(live()).not.toHaveProperty("contact_messages");
+
+    // Where the owner has it on here already, the file's figures come in; and a file with it off turns it off.
+    live().late_fee = { type: "flat", amount: 25, grace_days: 30 };
+    await bringIn(file, "apply");
+    expect(live().late_fee).toEqual({ type: "percent", amount: 5, grace_days: 10 });
+    test.settings.late_fee = { type: "none", amount: 0 };
+    test.settings.payment_schedule = { send: false };
+    await bringIn(await download(), "apply");
+    expect(live().late_fee).toEqual({ type: "none", amount: 0 });
+    expect(live().payment_schedule).toEqual({ send: false });
+  });
+
+  it("keeps who a website form here already emails, and the people a notification here names", async () => {
+    current.world.tables.website_forms!.push({ id: "live-wf1", company_id: LIVE, key: "live000001", kind: "contact", name: "Contact us", email_to: ["live-office@example.com"], redirect_url: null, allowed_sites: [] });
+    current.world.tables.automation_rules!.push({ id: "live-r2", company_id: LIVE, name: "New lead alert", description: null, trigger: "request.created", delay_minutes: 0, conditions: [], actions: [{ type: "notify", user_ids: [OFFICE], title: "Lead!" }], template_key: null, enabled: true });
+    const summary = await bringIn(await download(), "apply");
+    expect(area(summary, "website_forms")).toMatchObject({ changed: ["Contact us"], notes: ["A website form here already keeps the addresses it emails."] });
+    expect(rowsOf("website_forms", LIVE)).toEqual([expect.objectContaining({ id: "live-wf1", key: "live000001", email_to: ["live-office@example.com"], allowed_sites: ["cleaners.example.com"] })]);
+    // The wording comes from the file; it still tells only the one person it named here, and stays on.
+    expect(current.world.tables.automation_rules!.find((r) => r.id === "live-r2")).toMatchObject({ enabled: true, actions: [{ type: "notify", user_ids: [OFFICE], title: "New lead" }] });
+    expect(area(await bringIn(await download(), "preview"), "automations")).toMatchObject({ added: [], changed: [], same: 2 });
+  });
+
+  it("leaves a custom field here of another kind as it is", async () => {
+    current.world.tables.custom_field_definitions!.push({ id: "live-cf1", company_id: LIVE, record_type: "client", key: "gate_code", label: "Gate code", type: "number", choices: [], show_on_pdf: false, show_in_portal: false, sort: 0, archived_at: null });
+    const summary = await bringIn(await download(), "apply");
+    expect(area(summary, "custom_fields").failed).toEqual([{ name: "Gate code", error: expect.stringMatching(/^A field with that key is here already as a different kind/) }]);
+    expect(rowsOf("custom_field_definitions", LIVE)).toEqual([expect.objectContaining({ id: "live-cf1", type: "number" })]);
+  });
+
+  it("leaves a quote template or price list item as it was when saving its new lines fails, and carries the every-job items taken off it", async () => {
+    // As the database does: a quote offers 3 options at most.
+    current.world.refuse = (table, op, payload) => {
+      if (table !== "quote_options" || op !== "insert") return null;
+      const adding = (Array.isArray(payload) ? payload : [payload]) as Array<Record<string, any>>;
+      const quote = adding[0]!.quote_id;
+      return current.world.tables.quote_options!.filter((o) => o.quote_id === quote).length + adding.length > 3 ? "A quote offers up to 3 options." : null;
+    };
+    const trip = "00000000-0000-4000-8000-0000000000d4";
+    current.world.tables.services!.push({ id: trip, company_id: TEST, name: "Trip fee", unit: "ea", unit_price: 25, taxable: false, active: true, sort: 4, add_to_every_job: true });
+    current.world.tables.quotes!.find((q) => q.id === TEMPLATE)!.every_job_items_left_off = [trip];
+    const file = await download();
+    expect(file.quote_templates[0]!.every_job_left_off).toEqual(["Trip fee"]);
+    await bringIn(file, "apply");
+    const live = () => rowsOf("quotes", LIVE)[0]!;
+    const liveTrip = rowsOf("services", LIVE).find((s) => s.name === "Trip fee")!.id;
+    expect(live().every_job_items_left_off).toEqual([liveTrip]);
+
+    // Three options on the test site, then three on the live one: updated in place, never more than three.
+    const options = ["Good", "Better", "Best"].map((name, sort) => ({ name, tier: null, style: "", highlights: [], warranty: "", sections: [] }));
+    const three = { ...file, quote_templates: file.quote_templates.map((q) => ({ ...q, options, shown_option: 2, lines: q.lines.map((l, i) => ({ ...l, option: i })) })) };
+    expect(area(await bringIn(three, "apply"), "quote_templates")).toMatchObject({ changed: ["House wash + driveway"], failed: [] });
+    expect(rowsOf("quote_options", LIVE).map((o) => o.name)).toEqual(["Good", "Better", "Best"]);
+    expect(live().option_id).toBe(rowsOf("quote_options", LIVE)[2]!.id);
+    expect(live().every_job_items_left_off).toEqual([liveTrip]);
+    const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+    const before = copy({ options: rowsOf("quote_options", LIVE), lines: rowsOf("quote_line_items", LIVE), quote: live() });
+
+    // The database turns the new lines down: the template keeps its options and lines as they were.
+    current.world.refuse = (table, op) => (table === "quote_line_items" && op === "insert" ? "A line's materials aren't right." : null);
+    const broken = { ...three, quote_templates: three.quote_templates.map((q) => ({ ...q, title: q.title, message: "Changed", lines: [...q.lines, { ...q.lines[0]!, name: "Extra" }] })) };
+    const summary = await bringIn(broken, "apply");
+    expect(area(summary, "quote_templates").failed).toEqual([{ name: "House wash + driveway", error: expect.any(String) }]);
+    expect(rowsOf("quote_options", LIVE)).toEqual(before.options);
+    expect(rowsOf("quote_line_items", LIVE)).toEqual(before.lines);
+    expect(live()).toEqual(before.quote);
+
+    // A price list item's materials the same way.
+    current.world.refuse = (table, op) => (table === "service_materials" && op === "insert" ? "No." : null);
+    const materials = copy(rowsOf("service_materials", LIVE));
+    const more = { ...file, services: file.services.map((s) => (s.name === "Basic Roofline Package" ? { ...s, materials: [...s.materials, { ...s.materials[0]!, item_number: "C9-200" }] } : s)) };
+    expect(area(await bringIn(more, "apply"), "services").failed).toHaveLength(1);
+    expect(rowsOf("service_materials", LIVE)).toEqual(materials);
   });
 
   it("writes only what a setup file holds, whatever a hand-edited file adds", async () => {
@@ -343,6 +473,39 @@ describe("the setup file", () => {
     const signedOut = await app.request("/api/setup-file", { headers: { "X-Company-Id": TEST } }, env);
     expect(signedOut.status).toBe(401);
     expect(rowsOf("services", LIVE)).toEqual([]);
+  });
+
+  it("needs the same extra areas the app does: Apps for website forms, Automations for rules, Subs or Invoices for those kinds of rule", async () => {
+    current.world.tables.automation_rules!.push(
+      { id: "r3", company_id: TEST, name: "Offer declined", description: null, trigger: "sub_offer.declined", delay_minutes: 0, conditions: [], actions: [{ type: "notify", roles: ["owner"], title: "Declined" }], template_key: null, enabled: true },
+      { id: "r4", company_id: TEST, name: "Card on file", description: null, trigger: "autopay.card", delay_minutes: 0, conditions: [], actions: [{ type: "notify", roles: ["owner"], title: "Card" }], template_key: null, enabled: true },
+    );
+    const full = await download();
+    expect(full.automations.map((r) => r.name).sort()).toEqual(["Card on file", "New lead alert", "Offer declined", "Tell clients their request came in"]);
+    // An admin of the live site who may change settings and automations, but not install apps or manage subs or invoices.
+    current.world.tables.company_roles!.push({ id: "role-settings", permissions: ["settings", "automations"] });
+    Object.assign(current.world.tables.memberships!.find((m) => m.company_id === LIVE && m.user_id === OWNER)!, { role_id: "role-settings" });
+    current.world.tables.website_forms!.push({ id: "live-wf1", company_id: LIVE, key: "live000001", kind: "contact", name: "Contact us", email_to: ["live-office@example.com"], redirect_url: "https://live.example.com/thanks", allowed_sites: [] });
+    const summary = await bringIn(full, "apply");
+    expect(area(summary, "website_forms")).toMatchObject({ added: [], changed: [], notes: ["Website forms are left as they are: your role doesn't install apps."] });
+    expect(rowsOf("website_forms", LIVE)).toEqual([expect.objectContaining({ id: "live-wf1", redirect_url: "https://live.example.com/thanks", allowed_sites: [] })]);
+    expect(area(summary, "automations").failed).toEqual([
+      { name: "Card on file", error: "It's a rule about autopay and saved cards, which your role doesn't manage, so it's left as it is." },
+      { name: "Offer declined", error: "It's a rule about subs' offers, which your role doesn't manage, so it's left as it is." },
+    ]);
+    expect(rowsOf("automation_rules", LIVE).map((r) => r.trigger).sort()).toEqual(["request.created", "request.created"]);
+    // Their own download leaves out what they can't see in the app.
+    current.world.tables.memberships!.push({ company_id: TEST, user_id: OFFICE, role: "admin", role_id: "role-settings", active: true });
+    current.user = OFFICE;
+    const theirs = await download();
+    expect(theirs.website_forms).toEqual([]);
+    expect(theirs.automations.map((r) => r.name).sort()).toEqual(["New lead alert", "Tell clients their request came in"]);
+    // Without Automations, no sequence or rule is touched at all.
+    current.world.tables.company_roles![0]!.permissions = ["settings"];
+    current.user = OWNER;
+    const none = await bringIn(full, "apply");
+    expect(area(none, "sequences").notes).toEqual(["Sequences are left as they are: your role doesn't change automations."]);
+    expect(area(none, "automations").notes).toEqual(["Automations are left as they are: your role doesn't change them."]);
   });
 
   it("turns away a file that isn't right, in plain words", async () => {

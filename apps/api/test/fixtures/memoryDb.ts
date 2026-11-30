@@ -15,6 +15,8 @@ export interface MemoryDb {
   rpcs: Array<{ fn: string; args: Row }>;
   /** Files in storage, by path. */
   files: Record<string, Uint8Array>;
+  /** A write the database would turn down, as the test says: its message, and nothing is written. */
+  refuse?: (table: string, op: "insert" | "upsert" | "update" | "delete", payload: Row | Row[]) => string | null;
 }
 
 export const memoryDb = (tables: Record<string, Row[]> = {}, keys: Record<string, string[]> = {}): MemoryDb => ({ tables, keys, rpc: {}, rpcs: [], files: {} });
@@ -98,6 +100,8 @@ export function memoryClient(source: MemoryDb | (() => MemoryDb), who: Row | (()
           return found.length === 1 ? { data: found[0], error: null } : { data: null, error: { message: "not one row" } };
         },
         then: (resolve: (r: unknown) => unknown, reject: (e: unknown) => unknown) => {
+          const refused = op !== "select" ? world().refuse?.(table, op, payload) : null;
+          if (refused) return Promise.resolve({ data: null, error: { message: refused }, count: 0 }).then(resolve, reject);
           const found = run();
           return Promise.resolve({ data: op === "select" || returning ? found : null, error: null, count: found.length }).then(resolve, reject);
         },

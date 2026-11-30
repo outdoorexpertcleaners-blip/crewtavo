@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { SETUP_AREAS, SETUP_SETTINGS, SETUP_SETTINGS_KEYS, SETUP_SETTINGS_NEVER, setupAreaLine, setupFileName, setupUnchanged, type SetupAreaReport } from "../src/setupFile";
+import { SETUP_AREAS, SETUP_SETTINGS, SETUP_SETTINGS_GUARDED, SETUP_SETTINGS_KEYS, SETUP_SETTINGS_NEVER, setupAreaLine, setupFileName, setupUnchanged, type SetupAreaReport } from "../src/setupFile";
 
 describe("what a setup file carries", () => {
   it("never carries the safety lock, payments, connections or anything else kept back", () => {
     for (const key of Object.keys(SETUP_SETTINGS_NEVER)) expect(SETUP_SETTINGS_KEYS).not.toContain(key);
     // The ones that matter most, said outright.
     for (const key of ["sending", "autopay", "maps", "ai", "marketing", "social", "storage", "big_proposal"]) expect(SETUP_SETTINGS_KEYS).not.toContain(key);
+  });
+
+  it("never carries who a client's contacts hear from, and guards what charges or sends by itself", () => {
+    expect(SETUP_SETTINGS_KEYS).not.toContain("contact_messages");
+    expect(SETUP_SETTINGS_NEVER.contact_messages).toBeTruthy();
+    const late = SETUP_SETTINGS_GUARDED.late_fee!;
+    expect(late.on({ type: "percent", amount: 5, grace_days: 10 })).toBe(true);
+    expect(late.on({ type: "flat", amount: 25 })).toBe(true);
+    // As the hourly task reads it: any amount counts.
+    expect(late.on({ type: "flat", amount: 0 })).toBe(true);
+    for (const off of [undefined, null, {}, { type: "none", amount: 5 }, { type: "flat", amount: "25" }]) expect(late.on(off)).toBe(false);
+    const send = SETUP_SETTINGS_GUARDED.payment_schedule!;
+    expect(send.on({ send: true })).toBe(true);
+    for (const off of [undefined, null, {}, { send: false }, { send: "yes" }]) expect(send.on(off)).toBe(false);
+    for (const key of Object.keys(SETUP_SETTINGS_GUARDED)) expect(SETUP_SETTINGS_KEYS).toContain(key);
   });
 
   it("carries the settings the business chose, each with a name people know it by", () => {

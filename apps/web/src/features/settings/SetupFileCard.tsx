@@ -5,7 +5,9 @@
  * updated, and nothing changes until Bring it in. Owners and admins who change the settings.
  *
  * No password, key or connection is in the file, nor Settings → Sending, the team, clients or any
- * record, and bringing it in sends nothing: sequences and automations arrive turned off.
+ * record, and bringing it in sends nothing: new sequences and automations arrive turned off, ones
+ * already on this site stay on or off as they are, and a late fee or self-sending payment invoices
+ * are never switched on by a file.
  */
 import { SETUP_FILE_MAX_BYTES, setupAreaLine, setupFileName, setupUnchanged, type SetupAreaReport, type SetupReport } from "@crewtavo/core/setupFile";
 import { useMutation } from "@tanstack/react-query";
@@ -122,7 +124,7 @@ function BringInDialog({ onClose }: { onClose: () => void }) {
             </div>
             {!apply.data && !nothing && (
               <Callout tone="info" title="What stays as it is">
-                Things are matched by name: what&apos;s here and not in the file is kept, and bringing the same file in again adds nothing. Connected apps, Settings → Sending, the team, clients and records and your next numbers aren&apos;t touched, your business name stays, and nothing is sent to anyone. Sequences and automations arrive turned off.
+                Things are matched by name: what&apos;s here and not in the file is kept, and bringing the same file in again adds nothing. Connected apps, Settings → Sending, the team, clients and records and your next numbers aren&apos;t touched, your business name stays, and nothing is sent to anyone. New sequences and automations arrive turned off; the ones already here stay on or off as they are. A late fee or payment invoices that send themselves are never switched on from a file.
               </Callout>
             )}
           </>
@@ -178,7 +180,7 @@ function Done({ report }: { report: SetupReport }) {
   return failed ? (
     <Callout tone="warning" title={`Brought in, but ${failed === 1 ? "1 thing" : `${failed} things`} couldn't be`}>The reasons are below. Fix them on the other site and bring the file in again: what's already here won't be added twice.</Callout>
   ) : (
-    <Callout tone="good" title={changed ? "Your setup is here" : "Nothing needed changing"}>Nothing was sent to anyone. Sequences and automations are turned off: turn on the ones you want when you&apos;re ready.</Callout>
+    <Callout tone="good" title={changed ? "Your setup is here" : "Nothing needed changing"}>Nothing was sent to anyone. New sequences and automations are turned off: turn on the ones you want when you&apos;re ready.</Callout>
   );
 }
 

@@ -13,7 +13,9 @@
  * Bringing it in (apps/api/src/services/setupFile.ts) matches each thing by its name, so a second
  * time updates in place instead of adding twice, and never touches what isn't in the file:
  * connections and their keys, Settings → Sending, the team, customers and their records, and the
- * next numbers. Sequences and automation rules always arrive turned off.
+ * next numbers. A sequence or automation rule that's new to the site arrives turned off, and one the
+ * site already has stays as on or off as it was. A setting that charges clients or sends to them by
+ * itself (SETUP_SETTINGS_GUARDED) is never switched on by a file.
  *
  * This file is the format alone, shared by the server and the web app: its version, its areas in
  * the order they're brought in, which settings travel, and what a preview and a summary look like.
@@ -79,8 +81,8 @@ export const SETUP_SETTINGS = {
   privacy_url: "Privacy policy link",
   // Where routes start: worked out from the company's address, which travels too.
   depot: "Where routes start",
-  // Settings → Company → Quotes: the payment schedule and deposits clients are asked for, alerts, drafts from requests.
-  payment_schedule: "Payment schedule and deposits on quotes",
+  // Settings → Company → Quotes and payments: whether a scheduled payment's invoice goes to the client by itself.
+  payment_schedule: "Send scheduled payments to clients by themselves",
   quotes: "Quote alerts and drafts",
   profit_alert_percent: "Profit alert",
   // Settings → Schedule and routes
@@ -102,14 +104,34 @@ export const SETUP_SETTINGS = {
   quote_reviews: "Reviews shown on quotes",
   // The number the office's alerts are texted to (Sequences)
   sequence_alert_phone: "Office alert number",
-  // Whether a client's other contacts get their messages (Settings → Client notifications)
-  contact_messages: "Messages to a client's other contacts",
   // Website forms switched on (the forms themselves are their own area)
   website_forms: "Website forms switched on",
 } as const;
 
 export type SetupSettingsKey = keyof typeof SETUP_SETTINGS;
 export const SETUP_SETTINGS_KEYS = Object.keys(SETUP_SETTINGS) as SetupSettingsKey[];
+
+/**
+ * Settings that charge clients or send to them by themselves once they're on: a late fee goes on
+ * every overdue invoice on the site within the hour (add_late_fees), and a scheduled payment's
+ * invoice is emailed to the client (services/installments.ts). A file may change one that's on here
+ * already, or turn one off, but never turn one on: the owner does that on this site, on the
+ * setting's own screen. `on` reads the value as the code that acts on it does.
+ */
+export const SETUP_SETTINGS_GUARDED: Partial<Record<SetupSettingsKey, { where: string; on: (value: unknown) => boolean }>> = {
+  late_fee: {
+    where: "Settings → Company",
+    // As add_late_fees reads it (any amount at all), which counts more as on than core billing's lateFeeSettings.
+    on: (v) => {
+      const fee = v as { type?: unknown; amount?: unknown } | null;
+      return Boolean(fee && typeof fee === "object" && (fee.type === "flat" || fee.type === "percent") && typeof fee.amount === "number");
+    },
+  },
+  payment_schedule: {
+    where: "Settings → Company → Quotes and payments",
+    on: (v) => Boolean(v && typeof v === "object" && (v as { send?: unknown }).send === true),
+  },
+};
 
 /**
  * Settings that never travel, and why: written down so a test can hold the line, and so whoever
@@ -140,6 +162,7 @@ export const SETUP_SETTINGS_NEVER: Record<string, string> = {
   terms: "Each site's own agreement to the terms.",
   big_proposal: "Travels as its own area, with its pictures.",
   visit_notices: "A question each site answers for itself.",
+  contact_messages: "Whether a client's other contacts get their messages is a yes each site's owner gives (the Clients page asks).",
 };
 
 /** The fields of companies that travel. The name is only set where the other site has none. */

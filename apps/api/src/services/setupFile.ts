@@ -13,12 +13,19 @@
  * in place, and what's the same is left alone, so bringing the same file in twice changes nothing
  * the second time. Nothing the file doesn't have is removed. It never writes what the file can't
  * carry: connections and their keys, Settings → Sending, the team, customers and their records, the
- * next numbers. Sequences and automation rules always arrive turned off, and a file can't turn one
- * on. Every write is one this code spells out, column by column, so a hand-edited file can change
+ * next numbers. A sequence or automation rule new to the site arrives turned off, and a file can't
+ * turn one on; one the site already has keeps its on or off (turning it off would end every client's
+ * run through it for good: services/sequences.ts and automations.ts stop a run whose sequence or
+ * rule is off), and a sequence clients are partway through keeps its steps. A setting that charges
+ * clients or sends to them by itself (core SETUP_SETTINGS_GUARDED) is never turned on by a file.
+ * What the app guards with an extra area (website forms: Apps; automations: Automations, and Subs
+ * or Invoices for some kinds) needs it here too. Every write is one this code spells out, column by column, so a hand-edited file can change
  * only what a setup file holds. Nothing here sends anything.
  *
  * Each thing is written on its own: one the database turns down is reported with its reason, and the
- * rest still come in.
+ * rest still come in. A thing made of several rows (a quote template's options and lines, a price
+ * list item's materials) gets its new rows first and loses its old ones only once those are in, so
+ * a failure part way leaves it as it was.
  */
 import { createHash } from "node:crypto";
 import { validateRule, type Action, type Condition } from "@crewtavo/core/automations";
@@ -35,6 +42,7 @@ import {
   SETUP_FILE_MAX_BYTES,
   SETUP_FILE_VERSION,
   SETUP_SETTINGS,
+  SETUP_SETTINGS_GUARDED,
   SETUP_SETTINGS_KEYS,
   setupAreaLabel,
   type SetupArea,
@@ -192,6 +200,8 @@ const quoteTemplateSchema = z.object({
   shown_option: z.number().int().min(0).max(2).nullable(),
   options: z.array(optionSchema).max(3),
   lines: z.array(lineSchema).max(500),
+  /** The "Add to every job" price list items, by name, the office took off this template, so its quotes leave them off too. */
+  every_job_left_off: z.array(text(200)).max(500).default([]),
 });
 
 const checklistSchema = z.object({
@@ -650,7 +660,7 @@ async function readQuoteTemplates(admin: Db, companyId: string, names: { service
   const quotes = rows(
     await admin
       .from("quotes")
-      .select("id, title, message, discount_amount, tax_rate, deposit_amount, deposit_percent, brand, work_kind, recurrence_rule, active_months, payment_schedule, custom_fields, section_ids, template_id, option_id")
+      .select("id, title, message, discount_amount, tax_rate, deposit_amount, deposit_percent, brand, work_kind, recurrence_rule, active_months, payment_schedule, custom_fields, section_ids, template_id, option_id, every_job_items_left_off")
       .eq("company_id", companyId)
       .eq("is_template", true),
   ) as Array<Record<string, any>>;
@@ -689,6 +699,10 @@ async function readQuoteTemplates(admin: Db, companyId: string, names: { service
           payment_schedule: q.payment_schedule ?? null,
           custom_fields: q.custom_fields && typeof q.custom_fields === "object" ? q.custom_fields : {},
           sections: titles(q.section_ids),
+          every_job_left_off: (Array.isArray(q.every_job_items_left_off) ? q.every_job_items_left_off : [])
+            .map((id: string) => names.services.get(id))
+            .filter((n: string | undefined): n is string => Boolean(n))
+            .sort(),
           document_style: q.template_id ? (names.styles.get(q.template_id) ?? null) : null,
           shown_option: place(q.option_id),
           options: own.map((o) => ({ name: o.name, tier: strOrNull(o.tier), style: o.style ?? "", highlights: o.highlights ?? [], warranty: o.warranty ?? "", sections: titles(o.section_ids) })),
@@ -878,8 +892,30 @@ function idsOf<T>(list: Array<Existing<T>>, label: (t: T) => string): Map<string
 // Making the file
 // ---------------------------------------------------------------------------------------------
 
-/** This business's setup, as a setup file. Too large to bring in anywhere is turned down here, in plain words. */
-export async function buildSetupFile(admin: Db, companyId: string, now = new Date()): Promise<SetupFile> {
+/**
+ * The extra area a kind of automation rule needs, as the database's own restrictive policies say
+ * (20261025007001_sub_offer_rules.sql, 20261101000100_autopay.sql): rules about subs' offers need
+ * Subs, rules about autopay and saved cards need Invoices. The server writes with its own key, which
+ * those policies don't stop, so the setup file checks the same thing itself.
+ */
+export function ruleNeeds(trigger: string): { permission: string; what: string } | null {
+  if (trigger.startsWith("sub_offer.")) return { permission: "subs", what: "subs' offers" };
+  if (trigger.startsWith("autopay.") || trigger.startsWith("payment_method.")) return { permission: "invoices", what: "autopay and saved cards" };
+  return null;
+}
+const mayChangeRule = (trigger: string, permissions: readonly string[]) => {
+  const needs = ruleNeeds(trigger);
+  return !needs || permissions.includes(needs.permission);
+};
+
+/**
+ * This business's setup, as a setup file. Too large to bring in anywhere is turned down here, in
+ * plain words. `permissions` are the downloader's: what they can't see in the app (website forms
+ * without Apps, rules about subs or autopay without Subs or Invoices) stays out of their file.
+ * Left out, it means everyone's.
+ */
+export async function buildSetupFile(admin: Db, companyId: string, now = new Date(), permissions?: readonly string[]): Promise<SetupFile> {
+  const may = (p: string) => !permissions || permissions.includes(p);
   const book = new PictureBook(admin);
   const ctx = { admin, companyId, book };
   const company = await readCompany(admin, companyId);
@@ -905,10 +941,10 @@ export async function buildSetupFile(admin: Db, companyId: string, now = new Dat
     quote_templates: (await readQuoteTemplates(admin, companyId, { services: serviceNames, sections: sectionTitles, styles: namesOf(styles, (s) => s.name) })).map((q) => q.item),
     checklists: (await readChecklists(admin, companyId, serviceNames)).map((c) => c.item),
     booking_forms: (await readBookingForms(admin, companyId, serviceNames)).map((f) => f.item),
-    website_forms: (await readWebsiteForms(admin, companyId)).map((f) => f.item),
-    // As they're set up; they arrive turned off wherever the file goes.
+    website_forms: may("apps") ? (await readWebsiteForms(admin, companyId)).map((f) => f.item) : [],
+    // As they're set up, without on or off: a new one arrives turned off wherever the file goes.
     sequences: (await readSequences(admin, companyId)).map(({ item: { enabled: _on, ...s } }) => s as SequenceItem),
-    automations: (await readRules(admin, companyId)).map(({ item: { enabled: _on, ...r } }) => r as RuleItem),
+    automations: (await readRules(admin, companyId)).filter((r) => !permissions || mayChangeRule(r.item.trigger, permissions)).map(({ item: { enabled: _on, ...r } }) => r as RuleItem),
     pictures: book.pictures,
   };
   return file;
@@ -972,6 +1008,13 @@ async function planSettings(ctx: Ctx): Promise<AreaPlan> {
   const company = await readCompany(ctx.admin, ctx.companyId);
   const services = await readServices(ctx);
   const current = settingsItem((company.settings ?? {}) as Record<string, any>, namesOf(services, (s) => s.name));
+  // One that charges clients or sends to them by itself is never turned on from a file: it stays off here.
+  keys = keys.filter((key) => {
+    const guard = SETUP_SETTINGS_GUARDED[key];
+    if (!guard || !guard.on(ctx.file.settings[key]) || guard.on(current[key])) return true;
+    notes.push(`${SETUP_SETTINGS[key]} is on in the file but off here, so it stays off: it charges or emails clients by itself. Turn it on under ${guard.where} if you want it on this site.`);
+    return false;
+  });
   const steps = keys.map<Step>((key) => ({
     name: SETUP_SETTINGS[key],
     status: !(key in current) ? "add" : same(ctx.file.settings[key], current[key]) ? "same" : "change",
@@ -980,6 +1023,8 @@ async function planSettings(ctx: Ctx): Promise<AreaPlan> {
       const fresh = await readCompany(ctx.admin, ctx.companyId);
       const settings = { ...((fresh.settings ?? {}) as Record<string, any>) };
       const value = ctx.file.settings[key];
+      const guard = SETUP_SETTINGS_GUARDED[key];
+      if (guard?.on(value) && !guard.on(settings[key])) throw new HttpError(409, `It was turned off here meanwhile, so it stays off. Turn it on under ${guard.where} if you want it.`);
       if (key === "branding") {
         const color = (value as { color?: unknown } | null)?.color;
         settings.branding = { ...(settings.branding ?? {}), ...(typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}) };
@@ -1102,10 +1147,12 @@ async function planServices(ctx: Ctx): Promise<AreaPlan> {
       if (found) done(await ctx.admin.from("services").update({ ...columns, ...picture } as never).eq("id", id).eq("company_id", ctx.companyId));
       else done(await ctx.admin.from("services").insert({ id, company_id: ctx.companyId, ...columns, ...picture } as never));
       if (!found || !same(s.materials, found.item.materials)) {
-        if (found) done(await ctx.admin.from("service_materials").delete().eq("service_id", id).eq("company_id", ctx.companyId));
+        // The new materials go in first and the old ones come out after, so a failure leaves the item's list as it was.
+        const old = found ? (rows(await ctx.admin.from("service_materials").select("id").eq("service_id", id).eq("company_id", ctx.companyId)) as Array<{ id: string }>).map((m) => m.id) : [];
         if (s.materials.length) {
           done(await ctx.admin.from("service_materials").insert(s.materials.map((m, sort) => ({ id: crypto.randomUUID(), company_id: ctx.companyId, service_id: id, ...m, sort })) as never));
         }
+        if (old.length) done(await ctx.admin.from("service_materials").delete().in("id", old).eq("company_id", ctx.companyId));
       }
     }),
     notes: [],
@@ -1115,21 +1162,28 @@ async function planServices(ctx: Ctx): Promise<AreaPlan> {
 async function planCustomFields(ctx: Ctx): Promise<AreaPlan> {
   const existing = await readCustomFields(ctx.admin, ctx.companyId);
   const key = (f: CustomFieldItem) => `${f.record_type}:${f.key}`;
-  const pairs = match(ctx.file.custom_fields, existing, key, (e) => key(e.item));
+  const all = match(ctx.file.custom_fields, existing, key, (e) => key(e.item));
+  // A field here already of another kind keeps it: the values records hold in it are of that kind.
+  const clash = all.filter((p) => p.found && p.found.item.type !== p.item.type);
+  const pairs = all.filter((p) => !clash.includes(p));
   return {
-    steps: steps(pairs, (f) => f.label, async (f, found) => {
-      const columns = {
-        label: f.label.trim(),
-        type: f.type,
-        choices: f.choices,
-        show_on_pdf: f.show_on_pdf,
-        show_in_portal: f.show_in_portal,
-        sort: f.sort,
-        archived_at: f.archived ? (found?.row.archived_at ?? new Date().toISOString()) : null,
-      };
-      if (found) done(await ctx.admin.from("custom_field_definitions").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
-      else done(await ctx.admin.from("custom_field_definitions").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, record_type: f.record_type, key: f.key, ...columns } as never));
-    }),
+    steps: [
+      ...clash.map((p) => bad(p.item.label, "A field with that key is here already as a different kind, so it's left as it is: records here may hold values of its kind. Change it under Settings → Custom fields if you need to.")),
+      ...steps(pairs, (f) => f.label, async (f, found) => {
+        const columns = {
+          label: f.label.trim(),
+          // Never changed on a field that's here already (see the clash above).
+          type: found?.item.type ?? f.type,
+          choices: f.choices,
+          show_on_pdf: f.show_on_pdf,
+          show_in_portal: f.show_in_portal,
+          sort: f.sort,
+          archived_at: f.archived ? (found?.row.archived_at ?? new Date().toISOString()) : null,
+        };
+        if (found) done(await ctx.admin.from("custom_field_definitions").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
+        else done(await ctx.admin.from("custom_field_definitions").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, record_type: f.record_type, key: f.key, ...columns } as never));
+      }),
+    ],
     notes: [],
   };
 }
@@ -1196,6 +1250,7 @@ const quoteTemplateView = (q: QuoteTemplateItem) => ({
   ...q,
   deposit_amount: q.deposit_percent === null ? q.deposit_amount : null,
   lines: q.lines.map(({ unit_cost: _c, unit_labor_cost: _l, material_cost: _m, ...line }) => line),
+  every_job_left_off: [...q.every_job_left_off].map(nameKey).sort(),
 });
 
 async function planQuoteTemplates(ctx: Ctx): Promise<AreaPlan> {
@@ -1229,54 +1284,81 @@ async function planQuoteTemplates(ctx: Ctx): Promise<AreaPlan> {
           section_ids: sectionIds(q.sections),
           template_id: q.document_style ? (styles.get(nameKey(q.document_style)) ?? null) : null,
         };
-        if (found) {
-          // Its options and lines are put back as the file has them.
-          done(await ctx.admin.from("quotes").update({ option_id: null } as never).eq("id", id).eq("company_id", ctx.companyId).eq("is_template", true));
-          done(await ctx.admin.from("quote_line_items").delete().eq("quote_id", id).eq("company_id", ctx.companyId));
-          done(await ctx.admin.from("quote_options").delete().eq("quote_id", id).eq("company_id", ctx.companyId));
-          done(await ctx.admin.from("quotes").update(columns as never).eq("id", id).eq("company_id", ctx.companyId).eq("is_template", true));
-        } else {
+        const leftOff = [...new Set(q.every_job_left_off.map((n) => services.get(nameKey(n))).filter((s): s is string => Boolean(s)))];
+        if (!found) {
           done(await ctx.admin.from("quotes").insert({ id, company_id: ctx.companyId, is_template: true, status: "draft", client_id: null, property_id: null, created_by: ctx.userId, ...columns } as never));
         }
-        const optionIds = q.options.map(() => crypto.randomUUID());
-        if (q.options.length) {
-          done(
-            await ctx.admin.from("quote_options").insert(
-              q.options.map((o, sort) => ({ id: optionIds[sort], company_id: ctx.companyId, quote_id: id, name: o.name.trim(), tier: o.tier, style: o.style || undefined, highlights: o.highlights, warranty: o.warranty, section_ids: sectionIds(o.sections), sort })) as never,
-            ),
-          );
+        /*
+         * Its options and lines are put back as the file has them, without ever leaving it empty: the
+         * options it has keep their rows (a quote has 3 at most, so new ones can't sit beside them) and
+         * are rewritten only once the new lines are in; the new lines go in beside the old ones, and
+         * the old lines and spare options come out last. A failure before that leaves the template as
+         * it was (and a new one isn't left half made).
+         */
+        const oldOptions = found ? (rows(await ctx.admin.from("quote_options").select("id, name").eq("quote_id", id).eq("company_id", ctx.companyId).order("sort")) as Array<{ id: string; name: string }>) : [];
+        const oldLines = found ? (rows(await ctx.admin.from("quote_line_items").select("id").eq("quote_id", id).eq("company_id", ctx.companyId)) as Array<{ id: string }>).map((l) => l.id) : [];
+        const optionIds = q.options.map((_, i) => oldOptions[i]?.id ?? crypto.randomUUID());
+        const optionRow = (o: QuoteTemplateItem["options"][number], sort: number) => ({ name: o.name.trim(), tier: o.tier, style: o.style || undefined, highlights: o.highlights, warranty: o.warranty, section_ids: sectionIds(o.sections), sort });
+        const extraOptions = q.options.map((o, sort) => ({ o, sort })).filter(({ sort }) => !oldOptions[sort]);
+        const newLines = q.lines.map(() => crypto.randomUUID());
+        const undo = async () => {
+          if (!found) return void (await ctx.admin.from("quotes").delete().eq("id", id).eq("company_id", ctx.companyId).eq("is_template", true));
+          if (newLines.length) await ctx.admin.from("quote_line_items").delete().in("id", newLines).eq("company_id", ctx.companyId);
+          if (extraOptions.length) await ctx.admin.from("quote_options").delete().in("id", extraOptions.map(({ sort }) => optionIds[sort]!)).eq("company_id", ctx.companyId);
+        };
+        try {
+          if (extraOptions.length) {
+            done(await ctx.admin.from("quote_options").insert(extraOptions.map(({ o, sort }) => ({ id: optionIds[sort], company_id: ctx.companyId, quote_id: id, ...optionRow(o, sort) })) as never));
+          }
+          if (q.lines.length) {
+            done(
+              await ctx.admin.from("quote_line_items").insert(
+                q.lines.map((l, sort) => ({
+                  id: newLines[sort],
+                  company_id: ctx.companyId,
+                  quote_id: id,
+                  name: l.name,
+                  description: l.description,
+                  quantity: l.quantity,
+                  unit: l.unit,
+                  unit_price: l.unit_price,
+                  unit_cost: l.unit_cost,
+                  unit_labor_cost: l.unit_labor_cost,
+                  material_cost: l.material_cost,
+                  materials: l.materials ?? null,
+                  parts: l.parts ?? null,
+                  formula: l.formula,
+                  taxable: l.taxable,
+                  optional: l.optional,
+                  selected: l.selected,
+                  option_group: l.option_group,
+                  option_id: l.option !== null ? (optionIds[l.option] ?? null) : null,
+                  service_id: l.service ? (services.get(nameKey(l.service)) ?? null) : null,
+                  sort,
+                })) as never,
+              ),
+            );
+          }
+          const shown = q.shown_option !== null ? (optionIds[q.shown_option] ?? null) : null;
+          if (found) done(await ctx.admin.from("quotes").update({ ...columns, option_id: shown } as never).eq("id", id).eq("company_id", ctx.companyId).eq("is_template", true));
+          else if (shown) done(await ctx.admin.from("quotes").update({ option_id: shown } as never).eq("id", id).eq("company_id", ctx.companyId));
+        } catch (error) {
+          await undo();
+          throw error;
         }
-        if (q.lines.length) {
-          done(
-            await ctx.admin.from("quote_line_items").insert(
-              q.lines.map((l, sort) => ({
-                id: crypto.randomUUID(),
-                company_id: ctx.companyId,
-                quote_id: id,
-                name: l.name,
-                description: l.description,
-                quantity: l.quantity,
-                unit: l.unit,
-                unit_price: l.unit_price,
-                unit_cost: l.unit_cost,
-                unit_labor_cost: l.unit_labor_cost,
-                material_cost: l.material_cost,
-                materials: l.materials ?? null,
-                parts: l.parts ?? null,
-                formula: l.formula,
-                taxable: l.taxable,
-                optional: l.optional,
-                selected: l.selected,
-                option_group: l.option_group,
-                option_id: l.option !== null ? (optionIds[l.option] ?? null) : null,
-                service_id: l.service ? (services.get(nameKey(l.service)) ?? null) : null,
-                sort,
-              })) as never,
-            ),
-          );
+        // The options it keeps take the file's wording (a picture stays only on an option still named the same).
+        for (const [sort, was] of oldOptions.entries()) {
+          const o = q.options[sort];
+          if (!o) continue;
+          const renamed = nameKey(was.name) !== nameKey(o.name);
+          done(await ctx.admin.from("quote_options").update({ ...optionRow(o, sort), ...(renamed ? { package_id: null, picture: null, picture_width: null, picture_height: null } : {}) } as never).eq("id", was.id).eq("company_id", ctx.companyId));
         }
-        const shown = q.shown_option !== null ? optionIds[q.shown_option] : undefined;
-        if (shown) done(await ctx.admin.from("quotes").update({ option_id: shown } as never).eq("id", id).eq("company_id", ctx.companyId));
+        if (oldLines.length) done(await ctx.admin.from("quote_line_items").delete().in("id", oldLines).eq("company_id", ctx.companyId));
+        const spare = oldOptions.slice(q.options.length).map((o) => o.id);
+        if (spare.length) done(await ctx.admin.from("quote_options").delete().in("id", spare).eq("company_id", ctx.companyId));
+        // Last: taking its old lines off made the database remember any "Add to every job" item among
+        // them as left off (every_job_item_left_off), so the template's own list is set as the file has it.
+        done(await ctx.admin.from("quotes").update({ every_job_items_left_off: leftOff } as never).eq("id", id).eq("company_id", ctx.companyId).eq("is_template", true));
       },
       quoteTemplateView,
     ),
@@ -1363,17 +1445,30 @@ async function planBookingForms(ctx: Ctx): Promise<AreaPlan> {
 }
 
 async function planWebsiteForms(ctx: Ctx): Promise<AreaPlan> {
+  if (!ctx.file.website_forms.length) return { steps: [], notes: [] };
+  // As Apps → Website Forms is: for those who install apps.
+  if (!ctx.permissions.includes("apps")) return { steps: [], notes: ["Website forms are left as they are: your role doesn't install apps."] };
   const existing = await readWebsiteForms(ctx.admin, ctx.companyId);
   const pairs = match(ctx.file.website_forms, existing, (f) => nameKey(f.name), (e) => nameKey(e.item.name));
   const adds = pairs.some((p) => !p.found);
+  const keeps = pairs.some((p) => p.found);
   return {
-    steps: steps(pairs, (f) => f.name, async (f, found) => {
-      const columns = { name: f.name.trim(), email_to: f.email_to, redirect_url: f.redirect_url, allowed_sites: f.allowed_sites };
-      if (found) done(await ctx.admin.from("website_forms").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
-      // A new form gets this site's own address to send to: the website's form needs pointing at it.
-      else done(await ctx.admin.from("website_forms").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, key: newFormKey(), kind: "contact", ...columns } as never));
-    }),
-    notes: adds ? ["A new website form has its own address on this site: point your website's form at it (Apps → Website Forms)."] : [],
+    // Who a form here already emails is this site's own, so it isn't compared or changed.
+    steps: steps(
+      pairs,
+      (f) => f.name,
+      async (f, found) => {
+        const columns = { name: f.name.trim(), redirect_url: f.redirect_url, allowed_sites: f.allowed_sites };
+        if (found) done(await ctx.admin.from("website_forms").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
+        // A new form gets this site's own address to send to: the website's form needs pointing at it.
+        else done(await ctx.admin.from("website_forms").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, key: newFormKey(), kind: "contact", ...columns, email_to: f.email_to } as never));
+      },
+      ({ email_to: _to, ...f }) => f,
+    ),
+    notes: [
+      ...(adds ? ["A new website form has its own address on this site: point your website's form at it (Apps → Website Forms). Check who it emails there too."] : []),
+      ...(keeps ? ["A website form here already keeps the addresses it emails."] : []),
+    ],
   };
 }
 
@@ -1396,15 +1491,32 @@ async function planSequences(ctx: Ctx): Promise<AreaPlan> {
   if (!ctx.permissions.includes("automations")) return { steps: [], notes: ["Sequences are left as they are: your role doesn't change automations."] };
   const existing = await readSequences(ctx.admin, ctx.companyId);
   const incoming: SequenceItem[] = ctx.file.sequences.map((s) => ({ ...s, name: s.name.trim(), send_window: sendWindow(s.send_window), steps: sequenceSteps(s.steps), enabled: false }));
-  const pairs = matchByTemplate(incoming, existing);
+  const all = matchByTemplate(incoming, existing);
+  // Clients partway through a sequence are on a step by its place in the list (sequence_runs.step):
+  // changing its steps under them would move them to the wrong one, so it waits until they're through.
+  const running = new Set(
+    (rows(await ctx.admin.from("sequence_runs").select("sequence_id").eq("company_id", ctx.companyId).in("status", ["active", "paused"])) as Array<{ sequence_id: string }>).map((r) => r.sequence_id),
+  );
+  const busy = all.filter((p) => p.found && running.has(p.found.id) && !same(p.item.steps, p.found.item.steps));
+  const pairs = all.filter((p) => !busy.includes(p));
   return {
-    steps: steps(pairs, (s) => s.name, async (s, found) => {
-      // Always off: nothing runs until someone turns it on here.
-      const columns = { name: s.name, brand: s.brand, trigger: s.trigger, on_reply: s.on_reply, send_window: s.send_window, steps: s.steps, template_key: s.template_key, enabled: false };
-      if (found) done(await ctx.admin.from("sequences").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
-      else done(await ctx.admin.from("sequences").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, created_by: ctx.userId, ...columns } as never));
-    }),
-    notes: ["Sequences arrive turned off, and any here already that are on are turned off. Turn on the ones you want under Sequences."],
+    steps: [
+      ...busy.map((p) => bad(p.item.name, "Clients are partway through it here, so its steps are left as they are. Bring the file in again once they've finished, or change it under Sequences.")),
+      // On or off isn't compared: a sequence here already keeps it.
+      ...steps(
+        pairs,
+        (s) => s.name,
+        async (s, found) => {
+          const columns = { name: s.name, brand: s.brand, trigger: s.trigger, on_reply: s.on_reply, send_window: s.send_window, steps: s.steps, template_key: s.template_key };
+          // One that's on here stays on: turning it off would end every client's run through it for good (services/sequences.ts).
+          if (found) done(await ctx.admin.from("sequences").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
+          // A new one is off: nothing runs until someone turns it on here.
+          else done(await ctx.admin.from("sequences").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, created_by: ctx.userId, ...columns, enabled: false } as never));
+        },
+        ({ enabled: _on, ...s }) => s,
+      ),
+    ],
+    notes: ["A sequence new to this site arrives turned off: turn on the ones you want under Sequences. One that's here already stays on or off as it is."],
   };
 }
 
@@ -1417,27 +1529,42 @@ async function planRules(ctx: Ctx): Promise<AreaPlan> {
   for (const r of ctx.file.automations) {
     // People are named by their ids on the other site: none of them are this site's.
     const rule: RuleItem = { ...r, name: r.name.trim(), actions: portableActions(r.actions), enabled: false };
+    const needs = ruleNeeds(rule.trigger);
+    if (needs && !ctx.permissions.includes(needs.permission)) {
+      out.push(bad(rule.name, `It's a rule about ${needs.what}, which your role doesn't manage, so it's left as it is.`));
+      continue;
+    }
     const problems = validateRule({ name: rule.name, trigger: rule.trigger, delay_minutes: rule.delay_minutes, conditions: rule.conditions as Condition[], actions: rule.actions as Action[] } as Parameters<typeof validateRule>[0]);
     if (problems.length) out.push(bad(rule.name, problems[0]!));
     else valid.push(rule);
   }
-  const pairs = matchByTemplate(valid, existing);
+  // A rule here already that this role couldn't change is never matched, so it can't be changed either.
+  const pairs = matchByTemplate(valid, existing.filter((e) => mayChangeRule(e.item.trigger, ctx.permissions)));
   out.push(
-    ...steps(pairs, (r) => r.name, async (r, found) => {
-      // Who on this site's team a notice goes to by name is kept, where the action is still a notice.
-      const actions = (r.actions as Array<Record<string, any>>).map((a, i) => {
-        const was = (found?.row.actions as Array<Record<string, any>> | undefined)?.[i];
-        return a?.type === "notify" && was?.type === "notify" && Array.isArray(was.user_ids) && was.user_ids.length ? { ...a, user_ids: was.user_ids } : a;
-      });
-      // Always off: nothing runs until someone turns it on here.
-      const columns = { name: r.name, description: r.description, trigger: r.trigger, delay_minutes: r.delay_minutes, conditions: r.conditions, actions, template_key: r.template_key, enabled: false };
-      if (found) done(await ctx.admin.from("automation_rules").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
-      else done(await ctx.admin.from("automation_rules").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, ...columns } as never));
-    }),
+    ...steps(
+      pairs,
+      (r) => r.name,
+      async (r, found) => {
+        // Who on this site's team a notice goes to is kept as it is, where it names people and the
+        // action is still a notice: the file says "owners and admins" for those, which would tell more people.
+        const actions = (r.actions as Array<Record<string, any>>).map((a, i) => {
+          const was = (found?.row.actions as Array<Record<string, any>> | undefined)?.[i];
+          if (a?.type !== "notify" || was?.type !== "notify" || !Array.isArray(was.user_ids) || !was.user_ids.length) return a;
+          const { roles: _roles, ...rest } = a;
+          return { ...rest, user_ids: was.user_ids, ...(Array.isArray(was.roles) && was.roles.length ? { roles: was.roles } : {}) };
+        });
+        const columns = { name: r.name, description: r.description, trigger: r.trigger, delay_minutes: r.delay_minutes, conditions: r.conditions, actions, template_key: r.template_key };
+        // One that's on here stays on: turning it off would call off every run waiting on it (services/automations.ts).
+        if (found) done(await ctx.admin.from("automation_rules").update(columns as never).eq("id", found.id).eq("company_id", ctx.companyId));
+        // A new one is off: nothing runs until someone turns it on here.
+        else done(await ctx.admin.from("automation_rules").insert({ id: crypto.randomUUID(), company_id: ctx.companyId, ...columns, enabled: false } as never));
+      },
+      ({ enabled: _on, ...r }) => r,
+    ),
   );
   return {
     steps: out,
-    notes: ["Automations and client notifications arrive turned off, and any here already that are on are turned off. Turn on the ones you want under Automations or Settings → Client notifications."],
+    notes: ["An automation or client notification new to this site arrives turned off: turn on the ones you want under Automations or Settings → Client notifications. One that's here already stays on or off as it is."],
   };
 }
 

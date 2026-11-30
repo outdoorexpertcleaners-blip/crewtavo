@@ -6,7 +6,8 @@
  *   POST /api/setup-file/preview  what bringing the file sent in would add and change here; nothing is written
  *   POST /api/setup-file/apply    bring it in, and what it did
  * The file is sent as the request's body, up to SETUP_FILE_MAX_BYTES (app.ts lets it be that large).
- * Nothing here sends a text or an email: sequences and rules it brings in are turned off.
+ * Nothing here sends a text or an email: a sequence or rule new to the site arrives turned off, one
+ * already here keeps its on or off, and a setting that charges or sends by itself is never turned on.
  */
 import { ADMINS } from "@crewtavo/core";
 import { setupFileName } from "@crewtavo/core/setupFile";
@@ -37,7 +38,7 @@ async function sentFile(c: Context<AppEnv>) {
 
 setupFile.get("/setup-file", ...admins, async (c) => {
   if (!(await allow(c.env, `setup-file:${c.var.companyId}`, 30, 3600))) throw new HttpError(429, "Too many downloads at once. Wait a while and try again.");
-  const file = await buildSetupFile(adminClient(c.env), c.var.companyId);
+  const file = await buildSetupFile(adminClient(c.env), c.var.companyId, new Date(), c.var.permissions);
   const body = setupFileJson(file);
   const name = setupFileName(file.from.name, file.made_at.slice(0, 10));
   return c.body(body, 200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="${name}"`, "Cache-Control": "no-store" });
