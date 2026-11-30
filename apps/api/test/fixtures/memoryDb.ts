@@ -27,6 +27,15 @@ export function memoryClient(source: MemoryDb | (() => MemoryDb), who: Row | (()
     storage: {
       from: () => ({
         download: async (path: string) => (world().files[path] ? { data: new Blob([world().files[path]!]), error: null } : { data: null, error: { message: "not found" } }),
+        upload: async (path: string, bytes: Uint8Array, options: { upsert?: boolean } = {}) => {
+          if (world().files[path] && !options.upsert) return { data: null, error: { message: "The resource already exists" } };
+          world().files[path] = new Uint8Array(bytes);
+          return { data: { path }, error: null };
+        },
+        remove: async (paths: string[]) => {
+          for (const path of paths) delete world().files[path];
+          return { data: paths.map((name) => ({ name })), error: null };
+        },
       }),
     },
     rpc: async (fn: string, args: Row = {}) => {

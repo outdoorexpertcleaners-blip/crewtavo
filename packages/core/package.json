@@ -19,6 +19,7 @@
     "./pipeline": "./src/pipeline.ts",
     "./quo": "./src/quo.ts",
     "./sending": "./src/sending.ts",
+    "./setupFile": "./src/setupFile.ts",
     "./square": "./src/square.ts",
     "./sequences": "./src/sequences.ts",
     "./documents": "./src/documents.ts",
