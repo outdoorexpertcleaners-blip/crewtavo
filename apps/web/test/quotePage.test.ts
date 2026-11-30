@@ -15,6 +15,7 @@ import { moveRefusal } from "../src/features/pipeline/PipelinePage";
 import { listPrice, shownWords, sortOptions, withOptionLines, type QuoteOptionRow } from "../src/features/quotes/options";
 import {
   approvalOption,
+  amountDepositPatch,
   approveSteps,
   contractFor,
   depositCap,
@@ -24,6 +25,7 @@ import {
   officeApproval,
   optionChoices,
   paperDocument,
+  percentSwitchPatch,
   printedOption,
   quoteToSend,
   tabTotals,
@@ -465,5 +467,23 @@ describe("the options bar", () => {
   it("marks the option they chose once it's signed, wherever it's shown", () => {
     expect(shownWords("visit", true)).toEqual({ chip: "Chosen", note: "Signed estimates keep their option." });
     expect(shownWords("office", true).chip).toBe("Chosen");
+  });
+});
+
+describe("the deposit's $ and % on the office quote", () => {
+  it("an amount saved from the $ box leaves percent mode, so a percent still on the quote can't override it", () => {
+    expect(amountDepositPatch(25)).toEqual({ deposit_amount: 25, deposit_percent: null });
+  });
+  it("switching to % asks for the same amount as a percent of the total", () => {
+    expect(percentSwitchPatch(250, 1000)).toEqual({ deposit_percent: 25 });
+    expect(percentSwitchPatch("150.00", "600.00")).toEqual({ deposit_percent: 25 });
+  });
+  it("switching to % with no deposit or no total yet saves nothing, rather than 0%", () => {
+    expect(percentSwitchPatch(0, 1000)).toBeNull();
+    expect(percentSwitchPatch(null, 1000)).toBeNull();
+    expect(percentSwitchPatch(100, 0)).toBeNull();
+  });
+  it("a percent is at most 100", () => {
+    expect(percentSwitchPatch(1500, 1000)).toEqual({ deposit_percent: 100 });
   });
 });

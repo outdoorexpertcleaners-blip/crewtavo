@@ -217,6 +217,20 @@ export function depositCap(q: TabQuote, lines: readonly OptionLine[], options: R
 export const depositAsPercent = (amount: Amount, total: Amount) =>
   Number(total) > 0 ? Math.min(100, Math.round((Number(amount) / Number(total)) * 10_000) / 100) : 0;
 
+/**
+ * A deposit typed as an amount: it leaves percent mode too, or a percent the quote still holds
+ * would have the last word (the database works the amount out from it).
+ */
+export const amountDepositPatch = (amount: number) => ({ deposit_amount: amount, deposit_percent: null });
+
+/**
+ * Switching the deposit to a percent: the percent that asks for the same amount, or nothing to
+ * save while there's no amount (or no total) yet, so the percent waits for the one typed instead
+ * of saving 0%.
+ */
+export const percentSwitchPatch = (amount: Amount, total: Amount) =>
+  Number(amount) > 0 && Number(total) > 0 ? { deposit_percent: depositAsPercent(amount, total) } : null;
+
 /** An option in "Which option did they choose?": its card, and whether it can be chosen (it has lines of its own, so a price). */
 export interface OptionChoice {
   option: QuoteOptionRow;
@@ -436,6 +450,9 @@ export function QuotePage() {
   // "Couldn't save" is enough; a refusal also says why in a toast, since trying again won't help.
   const edit = useMutation({
     meta: { inline: true },
+    // One at a time, in the order made: a blur's save and a click's save in the same gesture
+    // (the deposit's amount, then its switch to a percent) reach the quote in that order.
+    scope: { id: `quote-edit:${id}` },
     mutationFn: async (patch: TablesUpdate<"quotes">) => unwrap(await supabase().from("quotes").update(patch).eq("id", id)),
     onSuccess: refresh,
     onError: (error) => {
@@ -798,18 +815,7 @@ export function QuotePage() {
               {scheduled ? (
                 <span title="The payment due when they approve, in the payment schedule">{formatMoneyCents(deposit)}</span>
               ) : editable ? (
-                <span className={styles.deposit}>
-                  {/* A percent follows the total as lines change, and the option and add-ons the client picks. */}
-                  <span className="segmented" role="group" aria-label="Deposit as">
-                    <button type="button" aria-pressed={!percentDeposit} title="An amount" onClick={() => percentDeposit && void saveField({ deposit_percent: null })}>$</button>
-                    <button type="button" aria-pressed={percentDeposit} title="A percent of the total" onClick={() => !percentDeposit && void saveField({ deposit_percent: depositAsPercent(q.deposit_amount, q.total) })}>%</button>
-                  </span>
-                  {percentDeposit ? (
-                    <MoneyInput percent label="Deposit percent" width={96} value={Number(q.deposit_percent)} max={100} onSave={(v) => saveField({ deposit_percent: v })} onEdit={save.edited} onUnchanged={unchanged} />
-                  ) : (
-                    <MoneyInput label="Deposit" width={96} value={Number(q.deposit_amount)} max={cap.amount} onSave={(v) => saveField({ deposit_amount: v })} onEdit={save.edited} onUnchanged={unchanged} />
-                  )}
-                </span>
+                <DepositEditor amount={q.deposit_amount} percent={q.deposit_percent} total={tab.total} cap={cap.amount} onSave={saveField} onEdit={save.edited} onUnchanged={unchanged} />
               ) : (
                 <span>{formatMoneyCents(deposit)}{percentDeposit ? ` (${Number(q.deposit_percent)}%)` : ""}</span>
               )}
@@ -1245,6 +1251,69 @@ function LostDialog({ onClose, onSave }: { onClose: () => void; onSave: (reason:
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * The deposit on an open quote, as an amount or a percent. The $/% choice shows at once, before
+ * the save comes back, and a switch works from the amount just typed rather than the one the page
+ * last loaded: typing 25 in the $ box then clicking % used to save 0%, and the 25 was lost.
+ */
+function DepositEditor({ amount, percent, total, cap, onSave, onEdit, onUnchanged }: {
+  amount: Amount;
+  percent: Amount | null;
+  total: number;
+  cap: number;
+  onSave: (patch: TablesUpdate<"quotes">) => Promise<unknown>;
+  onEdit: () => void;
+  onUnchanged: () => void;
+}) {
+  const saved = percent !== null;
+  const [asPercent, setAsPercent] = useState(saved);
+  useEffect(() => setAsPercent(saved), [saved]);
+  // The amount saved from the $ box and not loaded back yet.
+  const typed = useRef<number | null>(null);
+  useEffect(() => {
+    typed.current = null;
+  }, [amount]);
+  // A switch that couldn't be saved shows what the quote still holds.
+  const switchTo = (toPercent: boolean, patch: TablesUpdate<"quotes"> | null) => {
+    setAsPercent(toPercent);
+    if (patch) onSave(patch).catch(() => setAsPercent(saved));
+  };
+  // Saved even when the quote loaded as an amount: a switch to % still on its way would otherwise
+  // land after it (saves go in order) and win.
+  const toAmount = () => asPercent && switchTo(false, { deposit_percent: null });
+  const toPercent = () => !asPercent && switchTo(true, percentSwitchPatch(typed.current ?? amount, total));
+  // Until the percent is loaded back, the one the switch saved (none to save from $0 shows 0).
+  const shownPercent = saved ? Number(percent) : depositAsPercent(typed.current ?? amount, total);
+  return (
+    <span className={styles.deposit}>
+      {/* A percent follows the total as lines change, and the option and add-ons the client picks. */}
+      <span className="segmented" role="group" aria-label="Deposit as">
+        <button type="button" aria-pressed={!asPercent} title="An amount" onClick={toAmount}>$</button>
+        <button type="button" aria-pressed={asPercent} title="A percent of the total" onClick={toPercent}>%</button>
+      </span>
+      {asPercent ? (
+        <MoneyInput key="deposit-percent" percent label="Deposit percent" width={96} value={shownPercent} max={100} onSave={(v) => void onSave({ deposit_percent: v }).catch(() => undefined)} onEdit={onEdit} onUnchanged={onUnchanged} />
+      ) : (
+        <MoneyInput
+          key="deposit-amount"
+          label="Deposit"
+          width={96}
+          value={Number(amount)}
+          max={cap}
+          onSave={(v) => {
+            typed.current = v;
+            onSave(amountDepositPatch(v)).catch(() => {
+              if (typed.current === v) typed.current = null;
+            });
+          }}
+          onEdit={onEdit}
+          onUnchanged={onUnchanged}
+        />
+      )}
+    </span>
   );
 }
 
