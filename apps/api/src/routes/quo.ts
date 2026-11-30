@@ -166,8 +166,10 @@ quo.put("/apps/quo/account", requireUser, requireCompany(ADMINS, "apps"), async 
     lines: { ...(washing ? { washing } : {}), ...(lights ? { lights } : {}) },
     webhook_id: sameKey && !before?.practice ? (before?.webhook_id ?? null) : null,
   };
-  await saveSecret(c.env, admin, c.var.companyId, "quo", { api_key: key, extra: sameKey && kept?.extra?.webhook_key ? { webhook_key: kept.extra.webhook_key } : {} });
+  // The connection first, then its key: the key's row belongs to the connection's (a foreign key), so
+  // on a business that has never had Quo, not even practice mode, the key had nowhere to go.
   await save(c.env, c.var.companyId, c.var.userId, settings, [washing?.name, lights?.name].filter(Boolean).join(" · ") || "Quo");
+  await saveSecret(c.env, admin, c.var.companyId, "quo", { api_key: key, extra: sameKey && kept?.extra?.webhook_key ? { webhook_key: kept.extra.webhook_key } : {} });
   return c.json({ quo: quoState(appUrl(c), c.var.companyId, { status: "connected", settings }, sendingNow) });
 });
 

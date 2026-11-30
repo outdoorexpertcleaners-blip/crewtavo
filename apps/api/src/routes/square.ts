@@ -75,12 +75,14 @@ square.put("/apps/square/account", requireUser, requireCompany(ADMINS, "apps"), 
     environment: body.environment, location_id: location.id, location_name: location.name,
     webhook_id: same ? was!.webhook_id : null, webhook_url: same ? was!.webhook_url : null,
   };
-  await saveSecret(c.env, admin, c.var.companyId, "square", { api_key: key, extra: same && kept?.extra?.webhook_key ? { webhook_key: kept.extra.webhook_key } : {} });
+  // The connection first, then its key: the key's row belongs to the connection's (a foreign key), so
+  // on a business that has never had Square the key had nowhere to go.
   const { error } = await admin.from("integrations").upsert({
     company_id: c.var.companyId, provider: "square", status: "connected", account_label: `${location.name} (${body.environment === "sandbox" ? "Sandbox" : "Production"})`.slice(0, 200),
     settings: asJson(settings), connected_by: c.var.userId, connected_at: new Date().toISOString(), last_error: null,
   });
   if (error) throw dbError(error);
+  await saveSecret(c.env, admin, c.var.companyId, "square", { api_key: key, extra: same && kept?.extra?.webhook_key ? { webhook_key: kept.extra.webhook_key } : {} });
   forgetSquare(c.var.companyId);
   return c.json({ square: squareState(appUrl(c), { status: "connected", settings }) });
 });
