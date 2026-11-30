@@ -12,7 +12,7 @@ import { companyArg, friendly, requireRole, roleAllows, rows, tool, type ToolCon
 
 const OFFICE = ["owner", "admin", "office"] as const;
 const rangeInput = {
-  range: z.enum(REPORT_PRESETS.map((p) => p.key) as [ReportPreset, ...ReportPreset[]]).default("month").describe("month, last_month, 30d, 90d, quarter, year, last_year, or custom with from and to."),
+  range: z.enum(REPORT_PRESETS.map((p) => p.key) as [ReportPreset, ...ReportPreset[]]).default("month").describe("month, last_month, 30d, 90d, quarter, year, last_year, since_tracking (since June 1, 2026, when lead sources started being tracked), or custom with from and to."),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 };

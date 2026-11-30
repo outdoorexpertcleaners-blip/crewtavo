@@ -17,6 +17,7 @@
     "./estimates": "./src/estimates.ts",
     "./proposal": "./src/proposal.ts",
     "./pipeline": "./src/pipeline.ts",
+    "./salesDates": "./src/salesDates.ts",
     "./quo": "./src/quo.ts",
     "./sending": "./src/sending.ts",
     "./setupFile": "./src/setupFile.ts",

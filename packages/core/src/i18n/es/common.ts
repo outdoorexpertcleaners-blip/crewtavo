@@ -8,6 +8,7 @@ import type { Catalog } from "../index";
 export default {
   // Dates and time
   "just now": "hace un momento",
+  "Date range": "Rango de fechas",
 
   // Navigation (components/shell/nav.ts)
   "Home": "Inicio",

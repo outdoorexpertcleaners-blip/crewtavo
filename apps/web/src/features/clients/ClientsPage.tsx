@@ -1,9 +1,11 @@
 import { autopaySettings } from "@crewtavo/core/autopay";
 import { isPlaceholderEmail } from "@crewtavo/core/email";
+import type { ListRange } from "@crewtavo/core/salesDates";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useId, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
+import { DateRangeSelect, useListRange } from "@/components/ui/DateRangeSelect";
 import { confirm } from "@/components/ui/Confirm";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, FormError } from "@/components/ui/Field";
@@ -17,6 +19,7 @@ import { EntityStatus } from "@/components/ui/StatusPill";
 import { api, supabase, textFilter, unwrap } from "@/lib/api";
 import { inChunks, reportBulk } from "@/lib/bulk";
 import { downloadCsv, toCsv } from "@/lib/csv";
+import { formatDate } from "@/lib/format";
 import { everyRow, firstRows } from "@/lib/paging";
 import { can, hasRole, useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
@@ -37,18 +40,27 @@ const PAGE = 50;
 const INVITE_CHUNK = 200;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+const FIELDS = "id, display_name, company_name, email, phone, status, tags, created_at, properties(line1, city, region), card:autopay_authorizations(id, method:client_payment_methods!inner(status))";
+// With when they were last active: read only while a date range is picked (it's worked out per client).
+const DATED_FIELDS = "id, display_name, company_name, email, phone, status, tags, created_at, properties(line1, city, region), card:autopay_authorizations(id, method:client_payment_methods!inner(status)), last_active:client_last_activity";
+
 /**
  * The first `limit` clients of a tab, by name or newest first, and how many it has in all (`total`).
- * `term` narrows them to a name, company, email or phone that has it, and `tag` to one tag.
+ * `term` narrows them to a name, company, email or phone that has it, `tag` to one tag, and `range`
+ * to those last active in it: their latest job, quote or request by its real date (the database's
+ * client_last_activity, 202612010003001), read only when a range is picked.
  */
-export async function loadClients({ companyId, filter, term, tag, sort }: { companyId: string; filter: FilterKey; term: string; tag: string; sort: "name" | "newest" }, limit: number) {
+export async function loadClients({ companyId, filter, term, tag, sort, range }: { companyId: string; filter: FilterKey; term: string; tag: string; sort: "name" | "newest"; range?: Pick<ListRange, "start" | "end"> | null }, limit: number) {
   const match = textFilter(term, ["display_name", "company_name", "email", "phone"]);
+  const dated = range?.start && range.end ? { start: range.start, end: range.end } : null;
   const { rows, total } = await firstRows(
     () => {
       let q = supabase()
         .from("clients")
-        .select("id, display_name, company_name, email, phone, status, tags, created_at, properties(line1, city, region), card:autopay_authorizations(id, method:client_payment_methods!inner(status))", { count: "exact" })
+        // Without a range the rows have no last_active (it's read as missing).
+        .select((dated ? DATED_FIELDS : FIELDS) as typeof DATED_FIELDS, { count: "exact" })
         .eq("company_id", companyId);
+      if (dated) q = q.gte("client_last_activity", dated.start).lt("client_last_activity", dated.end);
       // Card not set up: active clients with no agreement in force on a card that can be charged (active,
       // or a bank account being checked). An anti-join: a removed card, or one saved but not agreed to, counts.
       if (filter === "no_card") q = q.eq("status", "active").is("card.revoked_at", null).in("card.method.status", ["active", "pending"]).is("card", null);
@@ -82,6 +94,9 @@ export function ClientsPage() {
   const [filter, setFilter] = useState<FilterKey>(() => (filters.find((x) => x.key === params.get("status"))?.key as FilterKey | undefined) ?? "all");
   const [tag, setTag] = useState("");
   const [sort, setSort] = useState<"name" | "newest">("name");
+  // All time unless the office picks a range, so the list is as it always was.
+  const { range, setRange } = useListRange("clients", "all");
+  const dated = range.key !== "all";
   const [limit, setLimit] = useState(PAGE);
   const [search, setSearch] = useState(params.get("q") ?? "");
   const [importing, setImporting] = useState(false);
@@ -97,7 +112,7 @@ export function ClientsPage() {
   // Autopay invites are for the people who look after money, once the company has autopay on and can send.
   const invites = money && autopay.enabled && (session.config.features.email || session.config.features.sms);
   const tags = useClientTags();
-  useEffect(() => setLimit(PAGE), [filter, tag, term, sort]);
+  useEffect(() => setLimit(PAGE), [filter, tag, term, sort, range.key]);
 
   const counts = useQuery({
     queryKey: ["clients", session.company.id, "counts", noCard],
@@ -116,11 +131,11 @@ export function ClientsPage() {
     },
   });
 
-  const listKey = ["clients", session.company.id, filter, term, tag, sort, limit];
+  const listKey = ["clients", session.company.id, filter, term, tag, sort, range.key, range.start, limit];
   const clients = useQuery({
     queryKey: listKey,
     placeholderData: keepPreviousData,
-    queryFn: () => loadClients({ companyId: session.company.id, filter, term, tag, sort }, limit),
+    queryFn: () => loadClients({ companyId: session.company.id, filter, term, tag, sort, range }, limit),
   });
 
   const exportCsv = useMutation({
@@ -146,9 +161,9 @@ export function ClientsPage() {
   });
 
   const data = clients.data;
-  const isFiltered = Boolean(term || tag || filter !== "all");
+  const isFiltered = Boolean(term || tag || filter !== "all" || dated);
   const rows = data?.rows ?? [];
-  const selection = useSelection(rows.map((c) => c.id), `${filter}|${term}|${tag}|${sort}`);
+  const selection = useSelection(rows.map((c) => c.id), `${filter}|${term}|${tag}|${sort}|${range.key}`);
   const picked = rows.filter((c) => selection.has(c.id));
   const words = (verb: string) => {
     const names = new Map(rows.map((c) => [c.id, c.display_name]));
@@ -210,11 +225,13 @@ export function ClientsPage() {
           <span className="addon"><Icon name="search" size={16} /></span>
           <input className="input" type="search" placeholder="Search name, company, email or phone" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search clients" />
         </div>
+        <DateRangeSelect range={range} onChange={setRange} label="Last active" />
         <div className="tabs" role="group" aria-label="Filter clients">
           {filters.map((f) => (
             <button key={f.key} type="button" className="tab" aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
               {f.label}
-              {counts.data && <span className="badge">{counts.data[f.key]}</span>}
+              {/* The counts are of every client, so they show only while the list is too. */}
+              {counts.data && !dated && <span className="badge">{counts.data[f.key]}</span>}
             </button>
           ))}
         </div>
@@ -239,7 +256,9 @@ export function ClientsPage() {
           {filter === "no_card" && !term && !tag ? (
             <EmptyState icon="card" title="Every active client has a card set up" />
           ) : isFiltered ? (
-            <EmptyState icon="search" title="No clients match" action={<Button onClick={() => { setSearch(""); setTag(""); setFilter("all"); }}>Clear filters</Button>} />
+            <EmptyState icon="search" title="No clients match" action={<Button onClick={() => { setSearch(""); setTag(""); setFilter("all"); setRange("all"); }}>Clear filters</Button>}>
+              {dated ? `Only clients with a job, quote or request in the range picked (${range.label}) show.` : undefined}
+            </EmptyState>
           ) : (
             <EmptyState
               icon="clients"
@@ -274,7 +293,7 @@ export function ClientsPage() {
             )}
             <table className="table table-stack">
               <thead>
-                <tr>{canEdit && <SelectAllCell selection={selection} label="Select all clients on this page" />}<th>Name</th><th>Contact</th><th>Service address</th><th>Tags</th><th>Status</th></tr>
+                <tr>{canEdit && <SelectAllCell selection={selection} label="Select all clients on this page" />}<th>Name</th><th>Contact</th><th>Service address</th><th>Tags</th>{dated && <th>Last active</th>}<th>Status</th></tr>
               </thead>
               <tbody>
                 {data.rows.map((c) => (
@@ -302,6 +321,7 @@ export function ClientsPage() {
                         <span className="muted hide-mobile">—</span>
                       )}
                     </td>
+                    {dated && <td>{c.last_active ? formatDate(c.last_active) : <span className="muted hide-mobile">—</span>}</td>}
                     <td><EntityStatus kind="client" status={c.status} /></td>
                   </tr>
                 ))}

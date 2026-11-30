@@ -1671,6 +1671,31 @@ button.hub-btn { width: 100%; border: 0; font: inherit; font-size: var(--fs-16);
 .ghl-field > span:first-child { color: var(--text-3); font-weight: 600; }
 .ghl-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--divider); color: var(--text-3); }
 .ghl-icons { display: inline-flex; gap: 8px; }
+/* The board fits the screen's height; each column scrolls its own cards under a header that stays,
+   and the board scrolls sideways (features/pipeline/boardScroll.ts) with a scrollbar that's always
+   shown, ◀ ▶ at its edges, and a drag of the background. */
+.ghl-board-wrap { position: relative; }
+.ghl-board { align-items: start; padding: 0 2px 10px; scrollbar-width: auto; scrollbar-color: var(--border-strong) var(--fill); overscroll-behavior-x: contain; outline: none; }
+.ghl-board:focus-visible { box-shadow: var(--ring); border-radius: 8px; }
+.ghl-board::-webkit-scrollbar { height: 12px; }
+.ghl-board::-webkit-scrollbar-track { background: var(--fill); border-radius: 6px; }
+.ghl-board::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 2px solid var(--fill); }
+.ghl-board[data-panning] { cursor: grabbing; user-select: none; scroll-snap-type: none; }
+.ghl-board[data-panning] .ghl-card { pointer-events: none; }
+.ghl-board > .ghl-col { max-height: max(360px, calc(100dvh - 230px)); overflow-y: auto; overscroll-behavior-y: contain; padding-right: 2px; }
+.ghl-board > .ghl-col > .ghl-col-head { position: sticky; top: 0; z-index: 1; }
+.ghl-board-nav { position: absolute; top: 50%; z-index: 3; display: grid; place-items: center; width: 32px; height: 32px; margin-top: -16px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-md); cursor: pointer; transition: opacity var(--dur-fast); }
+.ghl-board-nav[data-side="start"] { left: -6px; }
+.ghl-board-nav[data-side="end"] { right: -6px; }
+.ghl-board-nav:disabled { opacity: 0; pointer-events: none; }
+.ghl-board-nav:focus-visible { box-shadow: var(--ring); }
+.board-older { display: grid; gap: 4px; padding-top: 2px; }
+.board-older > .btn { justify-content: flex-start; gap: 4px; color: var(--text-2); }
+.board-older-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.board-older-list a { display: grid; gap: 1px; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px dashed var(--border); color: var(--ink); text-decoration: none; font-size: var(--fs-12); }
+.board-older-list a:hover { border-style: solid; }
+.ghl-history-card { cursor: pointer; }
+.ghl-repeat { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; color: #fff; background: #7048e8; }
 
 /* ---------------------------------------------------------------------------------------------
  * A quote's lines as Customer Factor's "Create an Estimate" box (features/quotes/QuotePage.tsx):

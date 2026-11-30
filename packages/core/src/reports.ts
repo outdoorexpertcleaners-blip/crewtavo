@@ -7,6 +7,7 @@
 import { isUnpaidBreak, type BreakPay } from "./breaks";
 import { lineTotal } from "./money";
 import { lineParts } from "./paving";
+import { TRACKING_STARTED } from "./salesDates";
 import { addDays, zonedTimeToUtc } from "./time";
 
 export const REPORT_PRESETS = [
@@ -17,6 +18,8 @@ export const REPORT_PRESETS = [
   { key: "quarter", label: "This quarter" },
   { key: "year", label: "This year" },
   { key: "last_year", label: "Last year" },
+  // Since GoHighLevel started tracking where leads came from (salesDates.ts TRACKING_STARTED).
+  { key: "since_tracking", label: "Since June 1, 2026" },
   { key: "custom", label: "Custom" },
 ] as const;
 export type ReportPreset = (typeof REPORT_PRESETS)[number]["key"];
@@ -60,6 +63,9 @@ export function resolveRange(key: ReportPreset, today: string, tz: string, custo
     case "last_year":
       from = iso(y - 1, 0, 1);
       to = iso(y - 1, 11, 31);
+      break;
+    case "since_tracking":
+      from = today < TRACKING_STARTED ? today : TRACKING_STARTED;
       break;
     case "custom": {
       const valid = (s?: string | null) => (s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);

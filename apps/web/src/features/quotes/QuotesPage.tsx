@@ -1,7 +1,9 @@
+import type { ListRange } from "@crewtavo/core/salesDates";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
+import { DateRangeSelect, useListRange } from "@/components/ui/DateRangeSelect";
 import { confirm } from "@/components/ui/Confirm";
 import { Icon } from "@/components/ui/Icon";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -36,11 +38,24 @@ const PAGE = 200;
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /**
+ * The quotes dated in a range, by their real date: the day a quote was sent, or for one never sent the
+ * day it was started. The ones brought in from Customer Factor keep the estimate's day in both (their
+ * updated_at is the night of the import). Null for all time.
+ */
+export function quoteDateFilter(range: Pick<ListRange, "start" | "end"> | null | undefined): string | null {
+  if (!range?.start || !range.end) return null;
+  const s = `"${range.start}"`;
+  const e = `"${range.end}"`;
+  return `and(sent_at.gte.${s},sent_at.lt.${e}),and(sent_at.is.null,created_at.gte.${s},created_at.lt.${e})`;
+}
+
+/**
  * The first `limit` quotes (or quote templates) with some statuses, the latest changed first, with
  * the lines their list price needs, and how many there are in all (`total`). `term` narrows them to
- * a quote number, or a title or client that has it.
+ * a quote number, or a title or client that has it, and `range` to those dated in it (quoteDateFilter).
  */
-export async function loadQuotes({ companyId, statuses, templates, term }: { companyId: string; statuses: readonly string[]; templates: boolean; term: string }, limit: number) {
+export async function loadQuotes({ companyId, statuses, templates, term, range }: { companyId: string; statuses: readonly string[]; templates: boolean; term: string; range?: Pick<ListRange, "start" | "end"> | null }, limit: number) {
+  const dated = templates ? null : quoteDateFilter(range);
   const match = term && !/^\d+$/.test(term) ? await titleOrClientFilter(companyId, term) : null;
   const { rows, total } = await firstRows(
     () => {
@@ -51,6 +66,7 @@ export async function loadQuotes({ companyId, statuses, templates, term }: { com
         .in("status", [...statuses])
         .eq("is_template", templates);
       if (term) q = match ? q.or(match) : q.eq("number", Number(term));
+      if (dated) q = q.or(dated);
       return q;
     },
     limit,
@@ -79,19 +95,23 @@ export function QuotesPage() {
   const [search, setSearch] = useState("");
   const term = useDeferredValue(searchTerm(search));
   const statuses = FILTERS.find((f) => f.key === filter)!.statuses;
+  // All time unless the office picks a range, so the list is as it always was.
+  const { range, setRange } = useListRange("quotes", "all");
   const templates = filter === "templates";
   const canSell = hasRole(session, "admin", "office", "estimator") && can(session, "sales");
   const counts = useStatusCounts("quotes", session.company.id, Object.fromEntries(FILTERS.map((f) => [f.key, f.statuses])));
   const queryClient = useQueryClient();
   const [limit, setLimit] = useState(PAGE);
-  useEffect(() => setLimit(PAGE), [filter, term]);
+  useEffect(() => setLimit(PAGE), [filter, term, range.key]);
 
-  const listKey = ["quotes", session.company.id, filter, term, limit];
+  const listKey = ["quotes", session.company.id, filter, term, range.key, range.start, limit];
   const quotes = useQuery({
     queryKey: listKey,
     placeholderData: keepPreviousData,
-    queryFn: () => loadQuotes({ companyId: session.company.id, statuses, templates, term }, limit),
+    queryFn: () => loadQuotes({ companyId: session.company.id, statuses, templates, term, range }, limit),
   });
+  // The tabs' counts are of every quote, so they're shown only while the list is too.
+  const allTime = range.key === "all" || templates;
 
   // Templates aren't picked: each is a starting point, not a quote to archive with others.
   const selectable = canSell && !templates;
@@ -151,11 +171,12 @@ export function QuotesPage() {
           <span className="addon"><Icon name="search" size={16} /></span>
           <input className="input" type="search" placeholder="Search by title, client or #number" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search quotes" />
         </div>
+        {!templates && <DateRangeSelect range={range} onChange={setRange} label="Sent" />}
         <div className="tabs" role="group" aria-label="Filter quotes">
           {FILTERS.map((f) => (
             <button key={f.key} type="button" className="tab" aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
               {f.label}
-              {counts.data && <span className="badge">{counts.data[f.key]}</span>}
+              {counts.data && (allTime || f.key === "templates") && <span className="badge">{counts.data[f.key]}</span>}
             </button>
           ))}
         </div>
@@ -169,9 +190,15 @@ export function QuotesPage() {
           ) : templates ? (
             <EmptyState icon="quote" title="No quote templates yet">On a quote, choose Save as template from its menu. New quotes can then start from it.</EmptyState>
           ) : (
-            <EmptyState icon="quote" title={filter === "open" ? "No open quotes" : "Nothing here"} action={canSell && filter === "open" && <Button icon="plus" onClick={() => setParams({ new: "1" })}>New quote</Button>}>
-              {filter === "open" ? "Quotes your clients can approve online, with optional add-ons and deposits." : "No quotes have this status."}
-            </EmptyState>
+            range.key !== "all" ? (
+              <EmptyState icon="calendar" title="No quotes in this date range" action={<Button onClick={() => setRange("all")}>Show all time</Button>}>
+                The list shows quotes sent (or started, if not sent yet) in the range picked: {range.label}.
+              </EmptyState>
+            ) : (
+              <EmptyState icon="quote" title={filter === "open" ? "No open quotes" : "Nothing here"} action={canSell && filter === "open" && <Button icon="plus" onClick={() => setParams({ new: "1" })}>New quote</Button>}>
+                {filter === "open" ? "Quotes your clients can approve online, with optional add-ons and deposits." : "No quotes have this status."}
+              </EmptyState>
+            )
           )}
         </div>
       ) : (

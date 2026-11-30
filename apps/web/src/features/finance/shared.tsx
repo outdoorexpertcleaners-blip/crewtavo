@@ -31,12 +31,12 @@ export function useTeam() {
 }
 
 /** The date range (and tab) kept in the address bar, so a view can be bookmarked or shared. */
-export function useRangeParams() {
+export function useRangeParams(fallback: PresetKey = "month") {
   const session = useSession();
   const [params, setParams] = useSearchParams();
   const tz = session.company.timezone;
   const today = todayIn(tz);
-  const presetKey = (PRESETS.find((p) => p.key === params.get("range"))?.key ?? "month") as PresetKey;
+  const presetKey = (PRESETS.find((p) => p.key === params.get("range"))?.key ?? fallback) as PresetKey;
   const range = resolveRange(presetKey, today, tz, { from: params.get("from"), to: params.get("to") });
   const update = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
