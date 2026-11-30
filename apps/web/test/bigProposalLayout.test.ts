@@ -49,3 +49,18 @@ describe("the Big Proposal's approval column", () => {
     }
   });
 });
+
+describe("the Big Proposal reads as one page, as CF's did", () => {
+  const tsx = source("../src/features/hub/BigProposal.tsx");
+  it("shows every section one after another, not one at a time", () => {
+    expect(tsx).toMatch(/sections\.map\(\(x\) => \(\s*<section key=\{x\.id\} id=\{anchor\(x\.id\)\}/);
+    expect(tsx).not.toContain("aria-label=\"Next section\"");
+  });
+  it("keeps the menu beside the sections on a wide screen, and above them on a phone", () => {
+    expect(big).toMatch(/\.side \{[^}]*position: sticky/);
+    expect(big).toMatch(/@media \(max-width: 991px\) \{[^@]*\.side \{ position: static/);
+  });
+  it("stops a section the menu jumps to below the fixed bar", () => {
+    expect(big).toMatch(/\.main \{[^}]*scroll-margin-top: 87px/);
+  });
+});

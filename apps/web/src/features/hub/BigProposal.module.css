@@ -53,7 +53,9 @@
 
 /* The menu, then the section. */
 .cols { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 29px; margin-top: 20px; align-items: start; }
-.side { padding: 20px; }
+/* The menu stays in view beside the sections as they scroll by. */
+.side { padding: 20px; position: sticky; top: 87px; max-height: calc(100vh - 97px); overflow-y: auto; }
+.sections { display: grid; gap: 20px; min-width: 0; }
 .for { font: 600 15px/21px var(--bp-lato); color: var(--bp-ink-strong); margin-top: 8px; }
 .exp { font: 600 12px/18px var(--bp-lato); color: var(--bp-alert); margin-top: 5px; }
 .ok { font: 600 12px/22px var(--bp-lato); color: #2e7d32; }
@@ -66,14 +68,13 @@
 .menu button[aria-current="true"] { background: var(--bp-brand); color: #fff; }
 .menu button:focus-visible { outline: 2px solid #1a73e8; outline-offset: -2px; }
 
-.main { padding: 15px 20px 40px; min-width: 0; }
+.main { padding: 15px 20px 40px; min-width: 0; scroll-margin-top: 87px; }
 .ttl { display: flex; align-items: center; gap: 6px; padding: 20px 0 24px 16px; border-bottom: 1px solid var(--bp-rule); margin-bottom: 20px; position: relative; }
 .ttl h2 { font: 600 16px/22.86px var(--bp-lato); color: var(--bp-ink-strong); margin: 0; }
 .chev { background: none; border: 0; padding: 2px; cursor: pointer; color: var(--bp-brand); }
 .chev svg { width: 13px; height: 15px; display: block; fill: currentColor; }
 .prev { position: absolute; left: 0; }
 .next { margin-left: auto; margin-right: 2px; }
-.content { min-height: 300px; }
 .muted { color: #777; }
 .rich p { margin: 0 0 20px; }
 .rich img { max-width: 100%; height: auto; }
@@ -156,11 +157,13 @@
 
 @media (max-width: 991px) {
   .cols { grid-template-columns: 1fr; gap: 20px; }
+  .side { position: static; max-height: none; overflow: visible; }
   .head { min-height: 0; }
 }
 @media (max-width: 600px) {
   .bar { top: env(safe-area-inset-top, 0px); }
   .wrap { padding-top: 70px; }
+  .main { scroll-margin-top: 64px; }
   .head { padding: 12px 16px; align-items: flex-start; }
   .head h1 { font-size: 21px; line-height: 24px; margin-bottom: 14px; padding-top: 0; }
   .head img { width: 120px; margin: 6px 0 0; }

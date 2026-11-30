@@ -3,7 +3,8 @@
  * Hub page laid out as Customer Factor's "Big Proposal" was, one look per brand (washing or lights,
  * from its lines). A fixed bar in the brand's color with Print, Accept and Decline; the business's
  * letterhead; a menu of sections (Introduction, Insurance, Photos, Testimonials, Agreement, Proposal,
- * In Closing) and the section itself, with arrows to the one before and after.
+ * In Closing) beside every section, one after another, to scroll through as CF's was. The menu jumps
+ * to a section and marks the one being read.
  *
  * Accept asks for up to three preferred dates first (POST /hub/:token/preferred-dates, a note for the
  * office), then shows Crewtavo's own approval (options, agreement, signature, deposit), so signing
@@ -73,13 +74,40 @@ export function BigProposal({ token, data, brand, look, hubFetch, onChanged, onP
   const [signing, setSigning] = useState(false);
   const [dialog, setDialog] = useState<"accept" | "decline" | null>(null);
   const top = useRef<HTMLDivElement>(null);
-  const at = sections.findIndex((x) => x.id === section);
+  const ids = useId();
+  const anchor = (id: Section) => `${ids}-${id}`;
   const go = (id: Section) => {
-    setSigning(false);
     setSection(id);
-    if (window.innerWidth < 992) top.current?.scrollIntoView({ block: "start" });
-    else window.scrollTo({ top: 0 });
+    if (signing) {
+      // Back to the proposal first; the section is there on the next render.
+      setSigning(false);
+      requestAnimationFrame(() => document.getElementById(anchor(id))?.scrollIntoView({ block: "start" }));
+    } else document.getElementById(anchor(id))?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
+  // The section being read is the last one whose top has passed under the bar (or the last one,
+  // at the bottom of the page).
+  const order = sections.map((x) => x.id).join(",");
+  useEffect(() => {
+    if (signing) return;
+    const list = order.split(",") as Section[];
+    const mark = () => {
+      const line = 140;
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+      let current = list[0]!;
+      for (const id of list) {
+        const el = document.getElementById(anchor(id));
+        if (el && el.getBoundingClientRect().top <= line) current = id;
+      }
+      setSection(atBottom ? list[list.length - 1]! : current);
+    };
+    mark();
+    window.addEventListener("scroll", mark, { passive: true });
+    window.addEventListener("resize", mark);
+    return () => {
+      window.removeEventListener("scroll", mark);
+      window.removeEventListener("resize", mark);
+    };
+  }, [order, signing, ids]);
 
   const style = { ["--bp-brand" as string]: look.color, ["--bp-item" as string]: brand === "washing" ? "#0066ff" : "inherit", ["--bp-item-weight" as string]: brand === "washing" ? 600 : 400 };
   const footer = (
@@ -152,32 +180,30 @@ export function BigProposal({ token, data, brand, look, hubFetch, onChanged, onP
             {look.show_expiry && q.valid_until && <div className={s.exp}>Expires: {proposalDate(q.valid_until)}</div>}
             <ul className={s.menu}>
               {sections.map((x) => (
-                <li key={x.id}><button type="button" aria-current={!signing && x.id === section} onClick={() => go(x.id)}>{x.title}</button></li>
+                <li key={x.id}><button type="button" aria-current={!signing && x.id === section ? "true" : undefined} onClick={() => go(x.id)}>{x.title}</button></li>
               ))}
             </ul>
           </aside>
-          <section className={`${s.shadow} ${s.main}`} ref={top} aria-live="polite">
+          <div className={s.sections} ref={top}>
             {signing ? (
-              <>
+              <section className={`${s.shadow} ${s.main}`}>
                 <div className={s.ttl}>
                   <button type="button" className={`${s.chev} ${s.prev}`} onClick={() => setSigning(false)} aria-label="Back to the proposal"><Chevron left /></button>
                   <h2>Accept</h2>
                 </div>
                 <div className={s.approval}>{approval}</div>
-              </>
+              </section>
             ) : (
-              <>
-                <div className={s.ttl}>
-                  {at > 0 && <button type="button" className={`${s.chev} ${s.prev}`} onClick={() => go(sections[at - 1]!.id)} aria-label="Previous section"><Chevron left /></button>}
-                  <h2>{sections[at]?.title}</h2>
-                  {at < sections.length - 1 && <button type="button" className={`${s.chev} ${s.next}`} onClick={() => go(sections[at + 1]!.id)} aria-label="Next section"><Chevron /></button>}
-                </div>
-                <div className={s.content}>
-                  <SectionBody id={section} look={look} data={data} fill={fill} />
-                </div>
-              </>
+              sections.map((x) => (
+                <section key={x.id} id={anchor(x.id)} className={`${s.shadow} ${s.main}`} aria-labelledby={`${anchor(x.id)}-title`}>
+                  <div className={s.ttl}>
+                    <h2 id={`${anchor(x.id)}-title`}>{x.title}</h2>
+                  </div>
+                  <SectionBody id={x.id} look={look} data={data} fill={fill} />
+                </section>
+              ))
             )}
-          </section>
+          </div>
         </div>
         {footer}
       </div>
