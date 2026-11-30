@@ -6,7 +6,7 @@
 import { listRange } from "@crewtavo/core/salesDates";
 import { describe, expect, it } from "vitest";
 import { wheelSideways } from "../src/features/pipeline/boardScroll";
-import { approvedSince, closedSince, olderLabel, shortDay } from "../src/features/pipeline/PipelinePage";
+import { agoText, approvedSince, closedSince, olderLabel, shortDay } from "../src/features/pipeline/PipelinePage";
 import { quoteDateFilter } from "../src/features/quotes/QuotesPage";
 
 const NY = "America/New_York";
@@ -28,12 +28,25 @@ describe("the sales board", () => {
     expect(olderLabel("estimate_booked", 2)).toBe("Older (2)");
   });
 
-  it("reads the finished and approved quotes that could be in the range, and all of them for all time", () => {
+  it("reads the lost and approved quotes that could be in the range, and all of them for all time", () => {
     expect(closedSince(days90)).toBe(`updated_at.gte."${days90.start}",sent_at.gte."${days90.start}",approved_at.gte."${days90.start}",converted_at.gte."${days90.start}",created_at.gte."${days90.start}"`);
     expect(approvedSince(days90)).toContain(`approved_at.gte."${days90.start}"`);
     expect(approvedSince(days90)).toContain(`and(approved_at.is.null,sent_at.gte."${days90.start}")`);
     expect(closedSince(all)).toBeNull();
     expect(approvedSince(all)).toBeNull();
+  });
+});
+
+describe("how long ago a past client's last job was", () => {
+  it("counts days under a year, then years and months", () => {
+    expect(agoText(0)).toBe("Today");
+    expect(agoText(1)).toBe("1 day ago");
+    expect(agoText(45)).toBe("45 days ago");
+    expect(agoText(364)).toBe("364 days ago");
+    expect(agoText(365)).toBe("1 year ago");
+    expect(agoText(365 + 31)).toBe("1 year, 1 month ago");
+    expect(agoText(2 * 365 + 92)).toBe("2 years, 3 months ago");
+    expect(agoText(1095)).toBe("3 years ago");
   });
 });
 
@@ -49,12 +62,18 @@ describe("the quotes list's date range", () => {
 });
 
 describe("scrolling the sales board sideways", () => {
-  const spot = { deltaX: 0, deltaY: 100, overHead: false, columnScrolls: false as boolean | null, boardScrolls: true };
+  const spot = { deltaX: 0, deltaY: 100, overHead: false, columnScrolls: false as boolean | null, boardScrolls: true, pageScrolls: false };
 
   it("turns the wheel sideways over a header, the background, or a column that all fits", () => {
     expect(wheelSideways({ ...spot, overHead: true, columnScrolls: true })).toBe(100);
     expect(wheelSideways({ ...spot, columnScrolls: null })).toBe(100);
     expect(wheelSideways({ ...spot, columnScrolls: false, deltaY: -40 })).toBe(-40);
+  });
+
+  it("lets the page scroll first, down to the board's scrollbar, except over a column's header", () => {
+    expect(wheelSideways({ ...spot, pageScrolls: true })).toBeNull();
+    expect(wheelSideways({ ...spot, columnScrolls: null, pageScrolls: true })).toBeNull();
+    expect(wheelSideways({ ...spot, overHead: true, pageScrolls: true })).toBe(100);
   });
 
   it("leaves a column with more cards to scroll through them", () => {

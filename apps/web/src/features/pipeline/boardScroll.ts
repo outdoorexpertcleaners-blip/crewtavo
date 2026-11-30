@@ -1,7 +1,8 @@
 /**
  * Moving the sales board sideways, which is wider than any screen: the mouse wheel (turned sideways
- * over the column headers, over the board's background, and over a column too short to scroll
- * itself), a trackpad's sideways swipe and a phone's swipe (the browser's own), the scrollbar,
+ * over the column headers, and over the board's background or a column too short to scroll itself
+ * once the page itself has scrolled as far as it goes that way, so the wheel never traps the page),
+ * a trackpad's sideways swipe and a phone's swipe (the browser's own), the scrollbar,
  * click-and-drag on the board's background (never on a card, so cards still drag between columns),
  * the ◀ ▶ buttons (one column at a time) and the arrow keys once the board has focus.
  */
@@ -17,6 +18,8 @@ export interface WheelSpot {
   columnScrolls: boolean | null;
   /** The board has more to show sideways. */
   boardScrolls: boolean;
+  /** The page itself can still scroll the way the wheel turned (down to the board's scrollbar, or back up). */
+  pageScrolls: boolean;
 }
 
 /**
@@ -26,12 +29,20 @@ export interface WheelSpot {
  */
 export function wheelSideways(w: WheelSpot): number | null {
   if (!w.boardScrolls || w.deltaY === 0 || Math.abs(w.deltaX) >= Math.abs(w.deltaY)) return null;
-  if (w.overHead || w.columnScrolls !== true) return w.deltaY;
+  if (w.overHead) return w.deltaY;
+  // The page comes first, so the bottom of the board and its scrollbar stay in reach.
+  if (w.columnScrolls !== true && !w.pageScrolls) return w.deltaY;
   return null;
 }
 
 /** Whether a column has more cards than fit. One that does keeps the wheel even at its end, so the board doesn't jump sideways mid-read. */
 const scrolls = (el: HTMLElement) => el.scrollHeight > el.clientHeight + 1;
+
+/** Whether the page can still scroll the way the wheel turned (`deltaY` down when positive). */
+function pageScrolls(deltaY: number): boolean {
+  const page = document.scrollingElement ?? document.documentElement;
+  return deltaY > 0 ? page.scrollTop + window.innerHeight < page.scrollHeight - 1 : page.scrollTop > 0;
+}
 
 /** What pressing on the board can't start a drag of the board from: cards, links and controls. */
 const NOT_BACKGROUND = "a, button, input, select, textarea, label, [draggable='true'], .board-older";
@@ -48,6 +59,8 @@ export function useSidewaysScroll(ref: RefObject<HTMLElement | null>, ready: boo
     const start = el.scrollLeft <= 1;
     const end = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
     setEnds((e) => (e.start === start && e.end === end ? e : { start, end }));
+    // Where the board starts on the page, so the columns' height (features.css) fits what's below it.
+    el.style.setProperty("--board-top", `${Math.round(el.getBoundingClientRect().top + window.scrollY)}px`);
   }, [ref]);
 
   useEffect(() => {
@@ -64,6 +77,7 @@ export function useSidewaysScroll(ref: RefObject<HTMLElement | null>, ready: boo
         overHead: Boolean(target.closest(".ghl-col-head")),
         columnScrolls: column ? scrolls(column) : null,
         boardScrolls: el.scrollWidth > el.clientWidth + 1,
+        pageScrolls: pageScrolls(e.deltaY),
       });
       if (move === null) return;
       e.preventDefault();
@@ -74,7 +88,12 @@ export function useSidewaysScroll(ref: RefObject<HTMLElement | null>, ready: boo
     let pan: { x: number; left: number; id: number; moved: boolean } | null = null;
     const onDown = (e: PointerEvent) => {
       if (e.pointerType !== "mouse" || e.button !== 0) return;
-      if ((e.target as HTMLElement).closest(NOT_BACKGROUND)) return;
+      const target = e.target as HTMLElement;
+      if (target.closest(NOT_BACKGROUND)) return;
+      // A press on a scrollbar (the board's own along the bottom, or a column's down its side) is the scrollbar's.
+      if (e.clientY >= el.getBoundingClientRect().top + el.clientTop + el.clientHeight) return;
+      const column = target.closest<HTMLElement>(".board-col");
+      if (column && e.clientX >= column.getBoundingClientRect().left + column.clientLeft + column.clientWidth) return;
       pan = { x: e.clientX, left: el.scrollLeft, id: e.pointerId, moved: false };
     };
     const onMove = (e: PointerEvent) => {
@@ -94,8 +113,19 @@ export function useSidewaysScroll(ref: RefObject<HTMLElement | null>, ready: boo
       pan = null;
       delete el.dataset.panning;
     };
+    // Re-measure when the board or its columns change size (cards load, a column's older list
+    // opens, the brand or range changes), not only when it scrolls, so ◀ ▶ show the right ends.
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    resize?.observe(el);
+    const watch = () => {
+      if (!resize) return;
+      resize.disconnect();
+      resize.observe(el);
+      for (const child of Array.from(el.children)) resize.observe(child);
+    };
+    watch();
+    const columns = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => { watch(); measure(); });
+    columns?.observe(el, { childList: true });
+    window.addEventListener("resize", measure);
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("scroll", measure, { passive: true });
     el.addEventListener("pointerdown", onDown);
@@ -104,6 +134,8 @@ export function useSidewaysScroll(ref: RefObject<HTMLElement | null>, ready: boo
     el.addEventListener("pointercancel", onUp);
     return () => {
       resize?.disconnect();
+      columns?.disconnect();
+      window.removeEventListener("resize", measure);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("scroll", measure);
       el.removeEventListener("pointerdown", onDown);

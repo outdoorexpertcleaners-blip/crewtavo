@@ -111,14 +111,29 @@ export function olderLabel(stage: PipelineStage, n: number): string {
   return `Older leads (${n})`;
 }
 
-/** How many history cards a column shows before "Show more". */
+/** How many history cards (or old quotes at a column's foot) a column shows before "Show more". */
 const HISTORY_PAGE = 50;
+/** Quotes still waiting on the client's answer. */
+const WAITING = ["draft", "sent", "changes_requested"];
+
+/** How long ago a past client's last job was: "45 days ago", "1 year ago", "2 years, 3 months ago". */
+export function agoText(days: number): string {
+  if (days <= 0) return "Today";
+  if (days < 365) return days === 1 ? "1 day ago" : `${days} days ago`;
+  const years = Math.floor(days / 365);
+  const months = Math.floor((days - years * 365) / 30.44);
+  const y = years === 1 ? "1 year" : `${years} years`;
+  return months ? `${y}, ${months === 1 ? "1 month" : `${months} months`} ago` : `${y} ago`;
+}
 /** The quotes the board reads, with what a card needs. */
 const QUOTE_FIELDS = "id, number, title, status, brand, total, tax_rate, discount_amount, promo:promo_codes(kind, value), created_at, updated_at, sent_at, approved_at, converted_at, source_id, client:clients(display_name, email, phone, lead_source), options:quote_options!quote_options_quote_fkey(id), option:quote_options!quotes_option_fkey(name, tier), services:quote_line_items(name), request:requests(stage), jobs:jobs!jobs_company_id_quote_id_fkey(status, visits(completed_at, status))";
 
 /**
- * The finished (converted or lost) quotes worth reading for a range: a quick filter that keeps every
- * one that might be dated in it (cardDate picks the exact date after), or null for all time.
+ * The lost quotes worth reading for a range: a quick filter that keeps every one that might be dated
+ * in it (cardDate picks the exact date after), or null for all time. Converted quotes are read whatever
+ * their dates: a Job Completed card goes by the day its job was done, which lives on the job's visits,
+ * and finishing a job doesn't touch its quote (a quote approved in August whose job was done this week
+ * belongs in this week).
  */
 export function closedSince(range: Pick<ListRange, "start">): string | null {
   if (!range.start) return null;
@@ -163,15 +178,16 @@ export function PipelinePage() {
       const approved = approvedSince(range);
       const closed = closedSince(range);
       // Hundreds of open quotes came in from Customer Factor: read a page at a time.
-      const [requests, waiting, signed, finished] = await Promise.all([
+      const [requests, waiting, signed, converted, lost] = await Promise.all([
         everyRow(() => db.from("requests").select("id, number, title, status, stage, brand, source, created_at, updated_at, client:clients(display_name, email, phone, lead_source)").eq("company_id", company.id).in("status", ["new", "assessment_scheduled", "assessment_complete"])),
         // Every one still waiting, however old: the older ones are listed at the column's foot.
         everyRow(() => quotes().in("status", ["draft", "sent", "changes_requested"])),
         everyRow(() => (approved ? quotes().eq("status", "approved").or(approved) : quotes().eq("status", "approved"))),
-        everyRow(() => (closed ? quotes().in("status", ["converted", "lost"]).or(closed) : quotes().in("status", ["converted", "lost"]))),
+        everyRow(() => quotes().eq("status", "converted")),
+        everyRow(() => (closed ? quotes().eq("status", "lost").or(closed) : quotes().eq("status", "lost"))),
       ]);
       // Quotes that offer options are worth their cheapest option until they're signed.
-      const all = await withOptionLines([...waiting, ...signed, ...finished]);
+      const all = await withOptionLines([...waiting, ...signed, ...converted, ...lost]);
       const cards: Card[] = [];
       for (const x of requests) {
         const stage = requestStage(x);
@@ -304,7 +320,8 @@ export function PipelinePage() {
     columns.set(col.key, { shown: split.shown, older: FINISHED.includes(col.key) ? [] : split.older.reverse() });
   }
   const cards = [...columns.values()].flatMap((c) => c.shown);
-  const open = cards.filter((c) => c.kind === "quote" && OPEN_STATUSES.includes(c.status));
+  // Still waiting on an answer: an approved quote is already won, so it counts there, not here too.
+  const open = cards.filter((c) => c.kind === "quote" && WAITING.includes(c.status));
   const openValue = open.reduce((s, c) => s + (c.value ?? 0), 0);
   const sum = (xs: Card[]) => xs.reduce((s, c) => s + (c.value ?? 0), 0);
   const won = cards.filter((c) => c.stage === "won" || c.stage === "completed");
@@ -317,6 +334,7 @@ export function PipelinePage() {
   const boardRef = useRef<HTMLDivElement>(null);
   const scroll = useSidewaysScroll(boardRef, !data.isPending);
   const [openOlder, setOpenOlder] = useState<PipelineStage | null>(null);
+  const [olderShown, setOlderShown] = useState(HISTORY_PAGE);
   const [historyShown, setHistoryShown] = useState<Record<string, number>>({});
 
   return (
@@ -397,12 +415,12 @@ export function PipelinePage() {
                   {items.length === 0 && <span className="muted small" style={{ padding: "4px 2px" }}>{older.length ? "Nothing in this date range" : "Nothing here"}</span>}
                   {older.length > 0 && (
                     <div className="board-older">
-                      <button type="button" className="btn btn-ghost btn-sm" aria-expanded={openOlder === col.key} onClick={() => setOpenOlder((o) => (o === col.key ? null : col.key))}>
+                      <button type="button" className="btn btn-ghost btn-sm" aria-expanded={openOlder === col.key} onClick={() => { setOpenOlder((o) => (o === col.key ? null : col.key)); setOlderShown(HISTORY_PAGE); }}>
                         <Icon name={openOlder === col.key ? "chevronUp" : "chevronDown"} size={14} />{olderLabel(col.key, older.length)}
                       </button>
                       {openOlder === col.key && (
                         <ul className="board-older-list">
-                          {older.map((c) => (
+                          {older.slice(0, olderShown).map((c) => (
                             <li key={c.id}>
                               <Link to={`/${c.kind === "quote" ? "quotes" : "requests"}/${c.id}`}>
                                 <strong className="ellipsis">{c.client || c.title}</strong>
@@ -410,6 +428,9 @@ export function PipelinePage() {
                               </Link>
                             </li>
                           ))}
+                          {older.length > olderShown && (
+                            <li><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOlderShown((n) => n + HISTORY_PAGE)}>Show {Math.min(HISTORY_PAGE, older.length - olderShown)} more (of {older.length - olderShown})</button></li>
+                          )}
                         </ul>
                       )}
                     </div>
@@ -461,7 +482,7 @@ function HistoryColumn({ title, color, rows, loading, failed, shown, onMore, tz,
           <span className="ghl-field"><span>Services:</span><span className="ellipsis">{c.last.services.length ? c.last.services.join(", ") : c.last.title}</span></span>
           <span className="ghl-card-foot">
             <span className="small">{c.years.length >= 2 ? `Jobs in ${c.years.join(", ")}` : plural(c.jobs, "job")}</span>
-            <span className="small">{c.days >= 365 ? `${Math.floor(c.days / 30.44)} months ago` : c.days === 0 ? "Today" : `${c.days}d ago`}</span>
+            <span className="small">{agoText(c.days)}</span>
           </span>
         </Link>
       ))}

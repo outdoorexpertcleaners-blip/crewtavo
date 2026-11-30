@@ -26,7 +26,7 @@ export const LIST_RANGES = [
   { key: "week", label: "This week" },
   { key: "month", label: "This month" },
   { key: "90d", label: "Last 90 days" },
-  { key: "since_tracking", label: "Since June 1" },
+  { key: "since_tracking", label: "Since June 1, 2026" },
   { key: "year", label: "This year" },
   { key: "all", label: "All time" },
 ] as const;
@@ -249,4 +249,24 @@ export function trackedSource(source: string, since: string | null | undefined, 
   if (!since) return source;
   const day = since.length > 10 ? localDate(new Date(since), tz) : since;
   return day < TRACKING_STARTED ? BEFORE_TRACKING : source;
+}
+
+/**
+ * The date of the lead a source belongs to, for trackedSource. A client Customer Factor had before
+ * June 1 can come back through a GoHighLevel lead after it: the import keeps CF's day as the
+ * client's created_at, but their requests keep the lead's own GoHighLevel day. So it's the latest
+ * request on or before `by` (a quote's sent date: the lead that quote answered), or with no `by`
+ * their first request; with no request at all, when the client came in (`clientSince`).
+ */
+export function leadDate(
+  requests: ReadonlyArray<{ created_at: string | null }> | null | undefined,
+  clientSince: string | null | undefined,
+  by?: string | null,
+): string | null {
+  const days = (requests ?? []).map((r) => r.created_at).filter((d): d is string => Boolean(d)).sort();
+  if (by) {
+    const before = days.filter((d) => d <= by);
+    if (before.length) return before[before.length - 1];
+  } else if (days.length) return days[0];
+  return clientSince ?? null;
 }

@@ -321,7 +321,7 @@ export function ClientsPage() {
                         <span className="muted hide-mobile">—</span>
                       )}
                     </td>
-                    {dated && <td>{c.last_active ? formatDate(c.last_active) : <span className="muted hide-mobile">—</span>}</td>}
+                    {dated && <td>{c.last_active ? <><span className="muted mobile-inline">Last active </span>{formatDate(c.last_active)}</> : <span className="muted hide-mobile">—</span>}</td>}
                     <td><EntityStatus kind="client" status={c.status} /></td>
                   </tr>
                 ))}

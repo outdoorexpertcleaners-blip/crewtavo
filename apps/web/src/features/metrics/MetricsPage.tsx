@@ -7,11 +7,11 @@
  * everything goes by the real business dates (core salesDates.ts): the records brought in from
  * Customer Factor and GoHighLevel keep their own days in created_at, sent_at, approved_at and their
  * visits' completed_at, while their updated_at is the night of the import. A lead source for anyone
- * who came in before June 1 says "Before tracking".
+ * whose lead came in before June 1 says "Before tracking" (dated by the lead itself, leadDate).
  */
 import { breakPay, isUnpaidBreak } from "@crewtavo/core/breaks";
 import { marketingOn } from "@crewtavo/core/marketing";
-import { doneOn, trackedSource } from "@crewtavo/core/salesDates";
+import { doneOn, leadDate, trackedSource } from "@crewtavo/core/salesDates";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Icon } from "@/components/ui/Icon";
@@ -66,8 +66,8 @@ function Sales({ range }: { range: Range }) {
     queryFn: async () => {
       const db = supabase();
       const [quotes, clients] = await Promise.all([
-        everyRow(() => db.from("quotes").select("id, status, total, sent_at, approved_at, salesperson_id, created_by, lost_reason, client:clients(lead_source, created_at, requests(web_visit))").eq("company_id", cid).gte("sent_at", range.start).lt("sent_at", range.end)),
-        everyRow(() => db.from("clients").select("id, lead_source, status, created_at, requests(web_visit)").eq("company_id", cid).gte("created_at", range.start).lt("created_at", range.end)),
+        everyRow(() => db.from("quotes").select("id, status, total, sent_at, approved_at, salesperson_id, created_by, lost_reason, client:clients(lead_source, created_at, requests(web_visit, created_at))").eq("company_id", cid).gte("sent_at", range.start).lt("sent_at", range.end)),
+        everyRow(() => db.from("clients").select("id, lead_source, status, created_at, requests(web_visit, created_at)").eq("company_id", cid).gte("created_at", range.start).lt("created_at", range.end)),
       ]);
       return { quotes, clients };
     },
@@ -94,14 +94,14 @@ function Sales({ range }: { range: Range }) {
         const sources = new Map<string, { source: string; clients: number; quotes: number; won: number; value: number }>();
         // Website-form leads by where their visit came from, once the website counts visits ("Website form · Google").
         for (const c of d.clients) {
-          const key = trackedSource(leadSource(c.lead_source, c.requests), c.created_at, company.timezone);
+          const key = trackedSource(leadSource(c.lead_source, c.requests), leadDate(c.requests, c.created_at), company.timezone);
           const row = sources.get(key) ?? { source: key, clients: 0, quotes: 0, won: 0, value: 0 };
           row.clients++;
           sources.set(row.source, row);
         }
         for (const q of d.quotes) {
-          // A quote counts under where its client came from; one who came before tracking says so.
-          const key = trackedSource(leadSource(q.client?.lead_source, q.client?.requests), q.client?.created_at, company.timezone);
+          // A quote counts under where its client came from, dated by the lead it answered (leadDate): one from before tracking says so.
+          const key = trackedSource(leadSource(q.client?.lead_source, q.client?.requests), leadDate(q.client?.requests, q.client?.created_at, q.sent_at), company.timezone);
           const row = sources.get(key) ?? { source: key, clients: 0, quotes: 0, won: 0, value: 0 };
           row.quotes++;
           if (["approved", "converted"].includes(q.status)) { row.won++; row.value += Number(q.total); }
@@ -318,7 +318,7 @@ function Clients({ range }: { range: Range }) {
     queryFn: async () => {
       const db = supabase();
       const [created, active, leads, jobs, referred] = await Promise.all([
-        everyRow(() => db.from("clients").select("created_at, lead_source, requests(web_visit)").eq("company_id", cid).gte("created_at", range.start).lt("created_at", range.end)),
+        everyRow(() => db.from("clients").select("created_at, lead_source, requests(web_visit, created_at)").eq("company_id", cid).gte("created_at", range.start).lt("created_at", range.end)),
         db.from("clients").select("id", { count: "exact", head: true }).eq("company_id", cid).eq("status", "active"),
         db.from("clients").select("id", { count: "exact", head: true }).eq("company_id", cid).eq("status", "lead"),
         everyRow(() => db.from("jobs").select("status, created_at, visits(completed_at), client:clients(id, display_name, status, email, marketing_opt_out)").eq("company_id", cid).neq("status", "archived").eq("visits.status", "completed")),
@@ -348,7 +348,7 @@ function Clients({ range }: { range: Range }) {
       {(d) => {
         const sources = new Map<string, number>();
         for (const c of d.created) {
-          const key = trackedSource(leadSource(c.lead_source, c.requests), c.created_at, company.timezone);
+          const key = trackedSource(leadSource(c.lead_source, c.requests), leadDate(c.requests, c.created_at), company.timezone);
           sources.set(key, (sources.get(key) ?? 0) + 1);
         }
         return (

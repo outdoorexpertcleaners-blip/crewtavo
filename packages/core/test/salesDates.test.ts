@@ -7,6 +7,7 @@ import {
   inListRange,
   isListRangeKey,
   jobBrand,
+  leadDate,
   LIST_RANGES,
   listRange,
   pastClients,
@@ -20,7 +21,7 @@ const NY = "America/New_York";
 
 describe("the date ranges the sales board and lists filter by", () => {
   it("offers the six, in order", () => {
-    expect(LIST_RANGES.map((r) => r.label)).toEqual(["This week", "This month", "Last 90 days", "Since June 1", "This year", "All time"]);
+    expect(LIST_RANGES.map((r) => r.label)).toEqual(["This week", "This month", "Last 90 days", "Since June 1, 2026", "This year", "All time"]);
     expect(isListRangeKey("90d")).toBe(true);
     expect(isListRangeKey("last_year")).toBe(false);
     expect(isListRangeKey(null)).toBe(false);
@@ -39,7 +40,7 @@ describe("the date ranges the sales board and lists filter by", () => {
     // Midnight Nov 1, 2026 is still daylight time in New York (the clocks go back at 2 am).
     expect(listRange("month", "2026-11-30", NY)).toMatchObject({ from: "2026-11-01", start: "2026-11-01T04:00:00.000Z" });
     expect(listRange("90d", "2026-11-30", NY)).toMatchObject({ from: "2026-09-02", to: "2026-11-30" });
-    expect(listRange("since_tracking", "2026-11-30", NY)).toMatchObject({ from: "2026-06-01", start: "2026-06-01T04:00:00.000Z", label: "Since June 1" });
+    expect(listRange("since_tracking", "2026-11-30", NY)).toMatchObject({ from: "2026-06-01", start: "2026-06-01T04:00:00.000Z", label: "Since June 1, 2026" });
     expect(listRange("year", "2026-11-30", NY)).toMatchObject({ from: "2026-01-01", start: "2026-01-01T05:00:00.000Z" });
     // Before June 1 there's nothing since then but today.
     expect(listRange("since_tracking", "2026-05-20", NY).from).toBe("2026-05-20");
@@ -220,5 +221,31 @@ describe("lead sources before tracking", () => {
 
   it("go by the company's own day: 11 pm May 31 in New York is still before", () => {
     expect(trackedSource("Website", "2026-06-01T03:00:00.000Z", NY)).toBe(BEFORE_TRACKING);
+  });
+});
+
+describe("the date a lead source goes by", () => {
+  const cfClient = "2021-04-02T16:00:00.000Z";
+  const ghlLead = { created_at: "2026-08-10T15:00:00.000Z" };
+
+  it("is the lead's own date, not when Customer Factor first had the client", () => {
+    // A 2021 CF client who came back through a tracked GoHighLevel lead in August 2026.
+    expect(leadDate([ghlLead], cfClient)).toBe(ghlLead.created_at);
+    expect(trackedSource("Facebook", leadDate([ghlLead], cfClient, "2026-08-12T15:00:00.000Z"), NY)).toBe("Facebook");
+  });
+
+  it("for a quote, is the latest lead on or before it was sent", () => {
+    const old = { created_at: "2025-03-01T15:00:00.000Z" };
+    expect(leadDate([ghlLead, old], cfClient, "2026-08-12T15:00:00.000Z")).toBe(ghlLead.created_at);
+    expect(leadDate([ghlLead, old], cfClient, "2025-04-01T15:00:00.000Z")).toBe(old.created_at);
+    // A quote sent before any lead goes by when the client came in: Before tracking here.
+    expect(trackedSource("Facebook", leadDate([ghlLead], cfClient, "2024-05-01T15:00:00.000Z"), NY)).toBe(BEFORE_TRACKING);
+  });
+
+  it("without a lead, is when the client came in", () => {
+    expect(leadDate([], cfClient)).toBe(cfClient);
+    expect(leadDate(null, null)).toBeNull();
+    // For a client: their first lead.
+    expect(leadDate([ghlLead, { created_at: "2025-03-01T15:00:00.000Z" }], cfClient)).toBe("2025-03-01T15:00:00.000Z");
   });
 });
