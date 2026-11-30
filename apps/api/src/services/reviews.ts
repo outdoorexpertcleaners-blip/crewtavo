@@ -148,6 +148,8 @@ async function askLink(env: Env, admin: Db, baseUrl: string, companyId: string, 
 interface Failure {
   channel: SendChannel;
   reason: string;
+  /** Held by the safety lock (Settings → Sending): the brand is in test mode, nothing is broken. */
+  held?: true;
   /** Twilio said the client's own phone texted STOP: their texts are off now. */
   textsOff?: true;
 }
@@ -190,7 +192,7 @@ async function deliver(
       failures.push(
         optedOut
           ? { channel, reason: textsOffReason(d.client.display_name), textsOff: true }
-          : { channel, reason: result.reason ?? (channel === "sms" ? "The text wasn't sent." : "The email wasn't sent.") },
+          : { channel, reason: result.reason ?? (channel === "sms" ? "The text wasn't sent." : "The email wasn't sent."), ...(result.held ? { held: true as const } : {}) },
       );
       continue;
     }
@@ -304,6 +306,10 @@ export async function sendReviewRequest(env: Env, admin: Db, args: ReviewArgs): 
   if (!outcome.sent.length) {
     await admin.from("review_requests").update({ status: "failed", error: outcome.errors[0] ?? null }).eq("id", id);
     const first = outcome.failures[0];
+    // Every way held in test mode (Settings → Sending): an automatic ask is skipped, not failed, so
+    // its automation doesn't show as broken. The row stays as not sent (which doesn't count toward
+    // the gap between asks), saying why.
+    if (automatic && outcome.failures.length && outcome.failures.every((f) => f.held)) return skipped(first!.reason.replace(/\.$/, ""));
     // Someone asking by text alone, for a client whose texts Twilio says are off: email is the way.
     throw new Error(first?.textsOff && !automatic && !channels.includes("email") ? `${first.reason} Ask by email instead.` : (first?.reason ?? "The review request wasn't sent."));
   }

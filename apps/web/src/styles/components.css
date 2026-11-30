@@ -475,6 +475,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); }
 }
 .skeleton-wrap .skeleton-wrap .skeleton-slow { display: none; }
 
+/* ---------- Test-mode banner (components/shell/SendingBanner.tsx) ---------- */
+/* A thin strip under the top bar while a brand is in test mode (Settings → Sending). */
+.sending-banner { display: flex; align-items: center; gap: 8px; padding: 6px 16px; background: var(--warning-tint); color: var(--warning); font-size: var(--fs-13); font-weight: 600; }
+.sending-banner > svg { flex: none; }
+.sending-banner a { color: inherit; text-decoration: underline; white-space: nowrap; }
+
 /* ---------- Restart banner (components/shell/RestartBanner.tsx) ---------- */
 /* Top center in the top layer, under the offline pill when both are up (--offline-space). */
 .restart-banner {

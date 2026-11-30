@@ -21,6 +21,7 @@ import { canOpen, createItems, homePath, mobileTabs, NAV_GROUP_LABELS, NAV_GROUP
 import { HelpButton } from "./Help";
 import { NotificationsButton } from "./Notifications";
 import { RestartBanner } from "./RestartBanner";
+import { SendingBanner } from "./SendingBanner";
 import { getLocale, showScreenLang, t } from "@/lib/i18n";
 
 /** The sidebar for this person: its groups, each under its name, and the links kept at its foot. */
@@ -287,6 +288,7 @@ export function AppShell() {
             ]}
           />
         </header>
+        <SendingBanner />
 
         <Screen key={location.pathname} />
       </div>

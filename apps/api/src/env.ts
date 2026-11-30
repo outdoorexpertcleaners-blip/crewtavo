@@ -85,6 +85,13 @@ export interface Env {
   TWILIO_FROM_NUMBER?: string;
   /** Development only: deliver email and texts to a local Mailpit inbox (e.g. http://localhost:56324). */
   MAILPIT_URL?: string;
+  /**
+   * "test" on the test site: every brand stays in test mode whatever Settings → Sending says, so it
+   * texts and emails only its test list and the team, and can never be switched live
+   * (lib/sending.ts). Not set on the live site, where the owner switches each brand live. Any value
+   * other than "off" or "live" locks, so a typo errs on the safe side (core sending.ts sendingLocked).
+   */
+  SENDING_LOCK?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
 

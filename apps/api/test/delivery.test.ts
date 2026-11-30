@@ -167,7 +167,7 @@ describe("delivering a notification", () => {
   it("marks it delivered once it has gone by every channel the person chose", async () => {
     const w = world([notice()]);
     const sent = serve(w);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 1, push: 1, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 1, push: 1, failed: 0, held: 0 });
     expect(sent.rpcs("claim_notification_deliveries")).toEqual([{ p_min_age_seconds: 45, p_limit: 200 }]);
     expect(w.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery: { email: "sent", sms: "sent", push: "sent" }, delivery_failed_at: null });
     // Nothing is left to claim, so nothing goes twice.
@@ -178,7 +178,7 @@ describe("delivering a notification", () => {
   it("isn't delivered while its email hasn't gone, and the next try sends only the email", async () => {
     const w = world([notice()], { resend: down });
     const sent = serve(w);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 1, push: 1, failed: 1 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 1, push: 1, failed: 1, held: 0 });
     expect(w.tables.notifications![0]).toMatchObject({
       delivered_at: null, delivery_failed_at: null, deliver_after: "later", delivery: { sms: "sent", push: "sent" },
       delivery_error: "Email: Resend is having trouble right now. Try again in a few minutes.",
@@ -187,7 +187,7 @@ describe("delivering a notification", () => {
     // Resend is back when its wait is over.
     w.resend = OK.resend;
     comeBack(w);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 0, push: 0, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 0, push: 0, failed: 0, held: 0 });
     expect(w.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery: { email: "sent", sms: "sent", push: "sent" }, delivery_error: null });
     expect(sent.emails()).toHaveLength(2);
     expect(sent.texts()).toHaveLength(1);
@@ -203,7 +203,7 @@ describe("delivering a notification", () => {
 
     w.unsettled = false;
     comeBack(w);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0, held: 0 });
     expect(w.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery_attempts: 2 });
     expect([sent.emails().length, sent.texts().length, sendPush.mock.calls.length]).toEqual([1, 1, 1]);
   });
@@ -270,7 +270,7 @@ describe("delivering a notification", () => {
       if (String(input instanceof Request ? input.url : input).endsWith("/rpc/claim_notification_deliveries")) for (const n of w.tables.notifications!) n.delivery_token = "another-server";
       return response;
     });
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0, held: 0 });
     expect([sent.emails().length, sent.texts().length, sendPush.mock.calls.length]).toEqual([0, 0, 0]);
     expect(w.tables.notifications![0]).toMatchObject({ delivered_at: null, delivery_token: "another-server", delivery_attempts: 0 });
   });
@@ -278,7 +278,7 @@ describe("delivering a notification", () => {
   it("is delivered without sending when it was read in the app first", async () => {
     const w = world([notice({ read_at: "2026-11-12T12:00:00Z" })]);
     const sent = serve(w);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 0, push: 0, failed: 0, held: 0 });
     expect(w.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery: {} });
     expect(sent.emails()).toEqual([]);
   });
@@ -355,14 +355,14 @@ describe("a warning that email or texts aren't going out", () => {
   it("never comes by the channel it's about: one about email by text and push, one about texts by email and push", async () => {
     const email = owner([notice({ kind: "email_failing", title: "Emails aren't going out", link: "/settings?tab=email" })]);
     const sent = serve(email);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 1, push: 1, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 0, sms: 1, push: 1, failed: 0, held: 0 });
     expect(sent.emails()).toEqual([]);
     expect(sendPush.mock.calls[0]![2]).toMatchObject({ title: "Emails aren't going out", link: "/settings?tab=email" });
     expect(email.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery: { sms: "sent", push: "sent" } });
 
     const texts = owner([notice({ kind: "texts_failing", title: "Texts aren't going out", link: "/apps/twilio" })]);
     const other = serve(texts);
-    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 0, push: 1, failed: 0 });
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 0, push: 1, failed: 0, held: 0 });
     expect(other.texts()).toEqual([]);
   });
 

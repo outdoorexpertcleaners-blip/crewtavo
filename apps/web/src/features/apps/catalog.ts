@@ -102,8 +102,9 @@ export interface TwilioState {
 export interface QuoState {
   /** No Quo account: texts are marked sent without leaving Crewtavo. */
   practice: boolean;
-  /** Only the test numbers are texted or heard from. */
+  /** A brand is still in test mode (Settings → Sending): only the test numbers and the team are texted or heard from about it. */
   test_only: boolean;
+  /** Settings → Sending's test phone numbers, the one list. */
   test_numbers: string[];
   lines: Partial<Record<"washing" | "lights", { id: string; number: string; name: string }>>;
   /** Quo tells this Crewtavo when a text comes in (a webhook in the Quo workspace). */

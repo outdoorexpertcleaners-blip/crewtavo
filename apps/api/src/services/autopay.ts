@@ -790,7 +790,7 @@ export async function sendAutopayInvite(
     skipIfRecentDays?: number;
     allowSend?: () => Promise<boolean>;
   },
-): Promise<{ sent: boolean; detail: string }> {
+): Promise<{ sent: boolean; detail: string; held?: true }> {
   const { data: client } = await admin.from("clients").select("id, display_name, email, phone, sms_opt_out_at").eq("company_id", input.companyId).eq("id", input.clientId).maybeSingle();
   if (!client) return { sent: false, detail: "Client not found." };
   const company = await companyOf(admin, input.companyId);
@@ -853,6 +853,8 @@ export async function sendAutopayInvite(
   const brand = await brandFor(admin, input.companyId, { clientId: client.id });
   const result: SendResult = input.channel === "email" ? await emailFrom(env, company, client.email!.trim(), subject, text(links.own), base, button, brand) : await textWithStopLine(admin, input.companyId, client.phone!, sms(links.own), (text) => sendSms(env, { to: client.phone!, body: text, company: input.companyId, brand }));
   if (input.channel === "sms") await noteRefusedText(admin, client, client.phone!, result, input.companyId);
+  // Held in test mode (Settings → Sending): not a failure, nothing to fix; an automation skips it.
+  if (!result.sent && result.held) return { sent: false, detail: result.reason ?? "Held: test mode.", held: true };
   if (!result.sent) throw new Error(result.reason ?? "The invite wasn't sent.");
   await logMessage(admin, {
     company_id: input.companyId,

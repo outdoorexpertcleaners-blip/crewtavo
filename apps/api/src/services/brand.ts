@@ -7,8 +7,13 @@
  * washing. About anything else, or one of those
  * that says nothing: the client's latest quote, else their latest request. Null when nothing says
  * (the wash line, and the business's main mailbox).
+ *
+ * Never a guess: a quote with no brand and no lines, or a request whose title says nothing, counts as
+ * saying nothing (core pipeline.ts quoteBrandKnown, requestBrandKnown), not as washing. The safety
+ * lock (lib/notify.ts) goes by this brand, so a message about a brand nobody knows waits until both
+ * brands are live rather than going out on a guess.
  */
-import { quoteBrand, requestBrand, type Brand } from "@crewtavo/core/pipeline";
+import { quoteBrandKnown, requestBrandKnown, type Brand } from "@crewtavo/core/pipeline";
 import { proposalBrand } from "@crewtavo/core/proposal";
 import type { Db } from "../lib/supabase";
 
@@ -28,17 +33,23 @@ export interface VisitBrandRow {
  */
 export function visitBrand(row: VisitBrandRow | null): Brand | null {
   if (!row) return null;
-  if (row.job?.quote) return quoteBrand(row.job.quote);
-  if (row.request) return requestBrand(row.request);
+  const fromQuote = row.job?.quote ? quoteBrandKnown(row.job.quote) : null;
+  if (fromQuote) return fromQuote;
+  const fromRequest = row.request ? requestBrandKnown(row.request) : null;
+  if (fromRequest) return fromRequest;
   if (row.job?.lines?.length && proposalBrand(row.job.lines) === "lights") return "lights";
   return null;
 }
 
 type JobRow = { quote: QuoteRow | null; lines?: Array<{ name: string }> | null };
 
-/** A job's brand: its quote's, else lights when its lines are Christmas lights. Null when neither says. */
+/**
+ * A job's brand: its quote's (when that says), else lights when its lines are Christmas lights. Null
+ * when neither says, and brandFor goes on to the client's latest quote or request.
+ */
 function jobBrand(job: JobRow | null, extra: Array<{ name: string }> | null = null): Brand | null {
-  if (job?.quote) return quoteBrand(job.quote);
+  const fromQuote = job?.quote ? quoteBrandKnown(job.quote) : null;
+  if (fromQuote) return fromQuote;
   const lines = [...(job?.lines ?? []), ...(extra ?? [])];
   return lines.length && proposalBrand(lines) === "lights" ? "lights" : null;
 }
@@ -46,8 +57,8 @@ function jobBrand(job: JobRow | null, extra: Array<{ name: string }> | null = nu
 const JOB_BRAND = "quote:quotes!jobs_company_id_quote_id_fkey(brand, lines:quote_line_items(name)), lines:job_line_items(name)";
 
 export async function brandFor(admin: Db, companyId: string, about: { subject?: string | null; id?: string | null; clientId?: string | null }): Promise<Brand | null> {
-  const quote = (q: QuoteRow | null) => (q ? quoteBrand(q) : null);
-  const request = (r: RequestRow | null) => (r ? requestBrand(r) : null);
+  const quote = (q: QuoteRow | null) => (q ? quoteBrandKnown(q) : null);
+  const request = (r: RequestRow | null) => (r ? requestBrandKnown(r) : null);
   try {
     if (about.subject === "quote" && about.id) {
       return quote((await admin.from("quotes").select("brand, lines:quote_line_items(name)").eq("company_id", companyId).eq("id", about.id).maybeSingle()).data);
@@ -81,7 +92,8 @@ export async function brandFor(admin: Db, companyId: string, about: { subject?: 
     }
     if (!about.clientId) return null;
     const latest = (await admin.from("quotes").select("brand, lines:quote_line_items(name)").eq("company_id", companyId).eq("client_id", about.clientId).eq("is_template", false).order("updated_at", { ascending: false }).limit(1).maybeSingle()).data;
-    if (latest) return quote(latest);
+    const fromLatest = latest ? quote(latest) : null;
+    if (fromLatest) return fromLatest;
     return request((await admin.from("requests").select("brand, title").eq("company_id", companyId).eq("client_id", about.clientId).order("updated_at", { ascending: false }).limit(1).maybeSingle()).data);
   } catch {
     return null;

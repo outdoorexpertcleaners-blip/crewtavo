@@ -139,7 +139,7 @@ export function MessagesPage() {
                 {(waiting.data?.[l.brand] ?? 0) > 0 && <span className="quo-count">{waiting.data![l.brand]}</span>}
               </button>
             ))}
-            {quoLines.data?.test_only && <span className="quo-test-note"><Icon name="lock" size={12} /> {quoLines.data.practice ? "Practice mode" : "Test only: texts go to test numbers only"}</span>}
+            {quoLines.data?.test_only && <span className="quo-test-note"><Icon name="lock" size={12} /> {quoLines.data.practice ? "Practice mode" : "Test mode: texts only go to the test list and the team"}</span>}
           </nav>
         )}
         <section className="inbox-list quo-list" aria-label="Conversations">

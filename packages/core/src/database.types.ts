@@ -5435,6 +5435,9 @@ isOneToOne: false
 "set_review_location":
 { Args: { "p_account": string,"p_company": string,"p_location_id": string }; Returns: Json
                            },
+"set_sending_settings":
+{ Args: { "p_company": string,"p_sending": Json }; Returns: Json
+                           },
 "set_snow_auto_schedule":
 { Args: { "p_company": string,"p_on": boolean }; Returns: boolean
                            },

@@ -12,6 +12,7 @@
  * within the same hourly cap as texts from the field (routes/fieldTexts.ts FIELD_TEXTS_PER_HOUR),
  * with the stop line on a number's first text, and written by the server with who sent it.
  */
+import { checkedAs } from "@crewtavo/core/sending";
 import { OFFICE, SALES, STAFF } from "@crewtavo/core";
 import { asksToStopTexts, smsKeyword, STOP_HOWS } from "@crewtavo/core/marketing";
 import { Hono } from "hono";
@@ -60,7 +61,7 @@ messages.post("/messages/send", requireUser, requireCompany(STAFF), async (c) =>
   if (crew && body.channel !== "sms") throw new HttpError(403, "You don't have permission to do that. Ask an admin if you need it.");
   // As the person: a client they can't read is not found.
   const client = must(await db.from("clients").select("id, display_name, email, phone, sms_opt_out_at").eq("id", body.client_id).eq("company_id", companyId).maybeSingle(), "Client not found.");
-  let result: { sent: boolean; id?: string; reason?: string; line?: "washing" | "lights" };
+  let result: { sent: boolean; id?: string; reason?: string; line?: "washing" | "lights"; held?: true };
   let to: string;
   if (body.channel === "email") {
     const company = must(await db.from("companies").select("name, email, phone, address, settings").eq("id", companyId).maybeSingle());
@@ -69,8 +70,11 @@ messages.post("/messages/send", requireUser, requireCompany(STAFF), async (c) =>
     if (!body.subject) throw new HttpError(400, "Add a subject.");
     const footer = [company.name, companyAddress(company.address as Record<string, string>), company.phone].filter(Boolean).join(" · ");
     // From the lights mailbox for a Christmas lights client (the line picked, else their latest quote or request), when one is connected.
-    const brand = body.line ?? (await brandFor(adminClient(c.env), companyId, { clientId: client.id }));
-    result = await sendEmail(c.env, { to, subject: body.subject, ...renderEmail({ companyName: company.name, logo: logoImage(appUrl(c), companyId, company.settings), text: body.body, footer }), replyTo: company.email ?? undefined, fromName: company.name, brand }, companyId);
+    // The safety lock goes by the client's own brand: a line picked that isn't theirs is checked as
+    // about no brand (both live), so picking a line can't get round a brand in test mode.
+    const known = await brandFor(adminClient(c.env), companyId, { clientId: client.id });
+    const brand = body.line ?? known;
+    result = await sendEmail(c.env, { to, subject: body.subject, ...renderEmail({ companyName: company.name, logo: logoImage(appUrl(c), companyId, company.settings), text: body.body, footer }), replyTo: company.email ?? undefined, fromName: company.name, brand, ...checkedAs(body.line, known) }, companyId);
   } else {
     // The crew texts the client's own phone only, as from the field: no number typed in.
     to = (crew ? client.phone?.trim() : body.to || client.phone) || "";
@@ -83,8 +87,10 @@ messages.post("/messages/send", requireUser, requireCompany(STAFF), async (c) =>
     if (crew && !(await allow(c.env, `field-text:${userId}`, FIELD_TEXTS_PER_HOUR, 3600))) throw new HttpError(429, "That's a lot of texts in an hour. Wait a bit, or ask the office.");
     // From the line picked, else the one for the client's brand (their latest quote or request),
     // when texts go through Quo.
-    const brand = body.line ?? (await brandFor(adminClient(c.env), companyId, { clientId: client.id }));
-    const message = { to, company: companyId, ...(brand ? { brand } : {}) };
+    // The safety lock goes by the client's own brand, as for email above.
+    const known = await brandFor(adminClient(c.env), companyId, { clientId: client.id });
+    const brand = body.line ?? known;
+    const message = { to, company: companyId, ...(brand ? { brand } : {}), ...checkedAs(body.line, known) };
     // The crew's, as from the field: a number's first text says how to stop them (services/stopLine.ts).
     result = crew
       ? await textWithStopLine(adminClient(c.env), companyId, to, body.body, (text) => sendSms(c.env, { ...message, body: text }))
@@ -103,7 +109,8 @@ messages.post("/messages/send", requireUser, requireCompany(STAFF), async (c) =>
     .select("id")
     .single();
   if (error) throw dbError(error);
-  if (!result.sent) throw new HttpError(502, `${result.reason ?? "It wasn't sent."} The message was saved as failed on the client's timeline.`);
+  // Held in test mode (Settings → Sending) is a refusal, not the provider failing.
+  if (!result.sent) throw new HttpError(result.held ? 409 : 502, `${result.reason ?? "It wasn't sent."} The message was saved as failed on the client's timeline.`);
   return c.json({ id: row.id, sent: true, to });
 });
 

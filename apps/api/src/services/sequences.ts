@@ -16,7 +16,7 @@
  * alerts go to the alert number (settings.sequence_alert_phone) by text and to the office in the app.
  */
 import { phoneE164 } from "@crewtavo/core/phone";
-import { quoteBrand, requestBrand, type Brand } from "@crewtavo/core/pipeline";
+import type { Brand } from "@crewtavo/core/pipeline";
 import {
   fillSequence, inHours, nextInWindow, PAUSED_ALERT, RESPONDED_ALERT, sendWindow, sequenceSteps, stillGoing, waitWords,
   type OnReply, type SequenceStep, type SequenceTrigger, type SequenceVars,
@@ -26,6 +26,7 @@ import type { Env } from "../env";
 import { reportError } from "../lib/monitoring";
 import { sendSms } from "../lib/notify";
 import { adminClient, type Db } from "../lib/supabase";
+import { brandFor } from "./brand";
 import { textWithStopLine } from "./stopLine";
 import { noteRefusedText, numberStopped, textsOffTo } from "./textsOff";
 
@@ -131,21 +132,20 @@ async function startNew(admin: Db, companyId: string): Promise<number> {
   return started;
 }
 
-/** The client and brand of what a run is about. */
-async function subjectOf(admin: Db, companyId: string, type: string, id: string): Promise<{ clientId: string | null; brand: Brand } | null> {
-  if (type === "request") {
-    const { data } = await admin.from("requests").select("client_id, brand, title").eq("company_id", companyId).eq("id", id).maybeSingle();
-    return data ? { clientId: data.client_id, brand: requestBrand(data) } : null;
-  }
-  if (type === "quote") {
-    const { data } = await admin.from("quotes").select("client_id, brand, lines:quote_line_items(name)").eq("company_id", companyId).eq("id", id).maybeSingle();
-    return data ? { clientId: data.client_id, brand: quoteBrand(data) } : null;
-  }
-  if (type === "job") {
-    const { data } = await admin.from("jobs").select("client_id, quote:quotes!jobs_company_id_quote_id_fkey(brand, lines:quote_line_items(name))").eq("company_id", companyId).eq("id", id).maybeSingle();
-    return data ? { clientId: data.client_id, brand: data.quote ? quoteBrand(data.quote) : "washing" } : null;
-  }
-  return null;
+/**
+ * The client and brand of what a run is about. The brand only when something says it (services/brand.ts
+ * brandFor: the record's own brand or lines, else the client's latest quote or request), never a guess:
+ * a run's texts and emails go by it through the safety lock, so a Christmas lights job with no quote
+ * (one brought over from Customer Factor, say) isn't taken for washing and texted while lights is in
+ * test mode. Null runs only the sequences for both brands, and its messages wait until both are live.
+ */
+export async function subjectOf(admin: Db, companyId: string, type: string, id: string): Promise<{ clientId: string | null; brand: Brand | null } | null> {
+  if (type !== "request" && type !== "quote" && type !== "job") return null;
+  const table = type === "request" ? "requests" : type === "quote" ? "quotes" : "jobs";
+  const { data } = await admin.from(table).select("client_id").eq("company_id", companyId).eq("id", id).maybeSingle();
+  if (!data) return null;
+  const clientId = (data as { client_id: string | null }).client_id;
+  return { clientId, brand: await brandFor(admin, companyId, { subject: type, id, clientId }) };
 }
 
 /**

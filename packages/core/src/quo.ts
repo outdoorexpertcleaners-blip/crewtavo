@@ -3,18 +3,21 @@
  * test-number guard, and reading what Quo sends when a text comes in (API version 2026-03-30).
  *
  * Two lines, one per brand: the washing line and the Christmas-lights line. A text about a brand
- * goes from that brand's line; with only one line set, everything goes from it.
+ * goes from that brand's line only: a lights text never goes out from the wash line, or the other
+ * way round. A text about no brand in particular goes from whichever line is set.
  *
- * Test only (`test_only`, on until the business goes live): Crewtavo texts only the numbers on the
- * test list, and a text that comes in from any other number is dropped without being kept, so a
- * test Crewtavo connected to the real Quo account never texts a customer or keeps their words.
+ * Who may be texted, and whose texts are kept, is Settings → Sending's (core/sending.ts): while a
+ * brand is in test mode, only the test phones and the team. A text that comes in to that brand's
+ * line from anyone else is dropped without being kept, so a test app connected to the real Quo
+ * account never texts a customer or keeps their words. (`test_only` and `test_numbers` here are
+ * from before Settings → Sending and are no longer read: the migration copied the numbers there.)
  *
  * Practice (`practice`): no Quo account at all. Texts are "sent" without leaving Crewtavo and the
  * office can pretend a test number texted back, to try everything before connecting the real one.
  */
 import { phoneE164 } from "./phone";
-import { phoneMatchKey } from "./recipients";
 import type { Brand } from "./pipeline";
+import { sendingDecision, type SendingSettings, type SendingTeam } from "./sending";
 
 export interface QuoLine {
   /** Quo's id for the number ("PN…"). */
@@ -71,17 +74,24 @@ export function parseTestNumbers(input: string | readonly string[]): string[] {
   return out;
 }
 
-/** Whether Crewtavo may text this number, or keep a text from it: any number once it's live, else only test numbers. */
-export function quoNumberAllowed(settings: Pick<QuoSettings, "test_only" | "test_numbers">, phone: string | null | undefined): boolean {
-  const key = phoneMatchKey(phone);
-  if (!key) return false;
-  if (!settings.test_only) return true;
-  return settings.test_numbers.some((n) => phoneMatchKey(n) === key);
+/**
+ * Whether the app may text this number about this brand, or keep a text from it to that brand's
+ * line: anyone once the brand is live (both brands, for a text about neither), else only the test
+ * phones and the team (Settings → Sending, core/sending.ts).
+ */
+export function quoNumberAllowed(sending: SendingSettings, phone: string | null | undefined, brand: Brand | null, team?: SendingTeam | null): boolean {
+  if (!phoneE164(phone ?? "")) return false;
+  return sendingDecision(sending, { channel: "sms", to: phone, brand }, team).allowed;
 }
 
-/** The line a text about this brand goes from: that brand's, else whichever line is set. Null when none is. */
+/**
+ * The line a text about this brand goes from: that brand's own, and no other (a lights text from the
+ * wash line would reach the customer from the wrong business). A text about no brand goes from
+ * whichever line is set, the wash line first. Null when there's no line for it.
+ */
 export function quoLineFor(settings: Pick<QuoSettings, "lines">, brand?: Brand | null): QuoLine | null {
-  return (brand ? settings.lines[brand] : null) ?? settings.lines.washing ?? settings.lines.lights ?? null;
+  if (brand === "washing" || brand === "lights") return settings.lines[brand] ?? null;
+  return settings.lines.washing ?? settings.lines.lights ?? null;
 }
 
 /** The brand a line is for, by its Quo id. */

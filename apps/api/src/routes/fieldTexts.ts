@@ -13,7 +13,7 @@
  * test numbers are texted (lib/notify.ts quoOut), whatever is picked here.
  */
 import { STAFF } from "@crewtavo/core";
-import { quoNumberAllowed } from "@crewtavo/core/quo";
+import { checkedAs, isHeldReason, testBrands } from "@crewtavo/core/sending";
 import { textsOff } from "@crewtavo/core/marketing";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -22,6 +22,7 @@ import { requireCompany, requireUser } from "../lib/auth";
 import { dbError, HttpError, must, param, readJson, uuid } from "../lib/http";
 import { allow } from "../lib/limit";
 import { sendSms } from "../lib/notify";
+import { companySending } from "../lib/sending";
 import { companyQuo } from "../lib/quo";
 import { adminClient, type Db } from "../lib/supabase";
 import { brandFor } from "../services/brand";
@@ -46,10 +47,16 @@ fieldTexts.get("/field/text-lines", requireUser, requireCompany(STAFF), async (c
   // Only for a visit or client the person can read.
   const readable = visitId ? Boolean((await db.from("visits").select("id").eq("id", visitId).eq("company_id", companyId).maybeSingle()).data) : true;
   const known = clientId ? Boolean((await db.from("clients").select("id").eq("id", clientId).eq("company_id", companyId).maybeSingle()).data) : true;
-  const brand = lines.length && readable && known && (visitId || clientId)
+  // Worked out with or without Quo lines: the safety lock goes by it either way.
+  const brand = readable && known && (visitId || clientId)
     ? await brandFor(adminClient(c.env), companyId, visitId ? { subject: "visit", id: visitId, clientId } : { clientId })
     : null;
-  return c.json({ lines, test_only: account?.settings.test_only ?? false, brand: brand ?? "washing" });
+  // Test mode (Settings → Sending): only the test list and the team get texts about that brand.
+  const sending = await companySending(c.env, companyId);
+  // With no brand known, a text needs both brands live (core sending.ts brandLive), so it's test only
+  // while either one is in test mode.
+  const testing = testBrands(sending);
+  return c.json({ lines, test_only: brand ? testing.includes(brand) : testing.length > 0, brand: brand ?? "washing" });
 });
 
 fieldTexts.post("/field/text", requireUser, requireCompany(STAFF), async (c) => {
@@ -74,8 +81,11 @@ fieldTexts.post("/field/text", requireUser, requireCompany(STAFF), async (c) => 
   if (textsOff(client)) throw new HttpError(400, textsOffRefusal(client.display_name));
   if (await numberStopped(admin, companyId, to)) throw new HttpError(400, numberStoppedRefusal(to));
   if (!(await allow(c.env, `field-text:${userId}`, FIELD_TEXTS_PER_HOUR, 3600))) throw new HttpError(429, "That's a lot of texts in an hour. Wait a bit, or ask the office.");
-  const brand = body.brand ?? (await brandFor(admin, companyId, body.visit_id ? { subject: "visit", id: body.visit_id, clientId: client.id } : { clientId: client.id }));
-  const result = await textWithStopLine(admin, companyId, to, body.body, (text) => sendSms(c.env, { to, body: text, ...(brand ? { brand } : {}) }, companyId));
+  // The safety lock goes by the visit's or client's own brand: picking the other line is checked as
+  // about no brand (both live), so it can't text a client whose brand is still in test mode.
+  const known = await brandFor(admin, companyId, body.visit_id ? { subject: "visit", id: body.visit_id, clientId: client.id } : { clientId: client.id });
+  const brand = body.brand ?? known;
+  const result = await textWithStopLine(admin, companyId, to, body.body, (text) => sendSms(c.env, { to, body: text, ...(brand ? { brand } : {}), ...checkedAs(body.brand, known) }, companyId));
   await noteRefusedText(admin, client, to, result, companyId);
   // Kept on the client's timeline either way, under the line it went from, with who sent it. Written
   // by the server: the field crew reads messages but doesn't write the business's texts itself.
@@ -90,7 +100,8 @@ fieldTexts.post("/field/text", requireUser, requireCompany(STAFF), async (c) => 
     .select("id")
     .single();
   if (error) throw dbError(error);
-  if (!result.sent) throw new HttpError(502, `${result.reason ?? "It wasn't sent."} It's saved as not sent on the client's timeline.`);
+  // Held in test mode (Settings → Sending) is a refusal, not the provider failing.
+  if (!result.sent) throw new HttpError(result.held ? 409 : 502, `${result.reason ?? "It wasn't sent."} It's saved as not sent on the client's timeline.`);
   return c.json({ id: row.id, sent: true, to, line: result.line ?? null });
 });
 
@@ -172,7 +183,7 @@ async function whyNotSent(env: Env, admin: Db, companyId: string, visitId: strin
   const client = rel?.job?.client ?? rel?.request?.client ?? null;
   if (client && !client.phone?.trim()) return { why: "no_phone" };
   if (client && (textsOff(client) || (await numberStopped(admin, companyId, client.phone)))) return { why: "opted_out" };
-  const quo = await companyQuo(env, companyId).catch(() => null);
-  if (quo && client && !quoNumberAllowed(quo.settings, client.phone)) return { why: "test_mode" };
+  // Held by Settings → Sending: the brand is in test mode and the client isn't on the test list.
+  if (isHeldReason(detail) || results.some((r) => isHeldReason(r.detail))) return { why: "test_mode" };
   return { why: "other", detail };
 }

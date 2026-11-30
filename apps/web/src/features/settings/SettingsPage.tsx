@@ -25,6 +25,7 @@ import { ProfileSettings } from "./ProfileSettings";
 import { RolesSettings } from "./RolesSettings";
 import { SalesAreaSettings } from "./SalesAreaSettings";
 import { ScheduleSettings } from "./ScheduleSettings";
+import { SendingSettings } from "./SendingSettings";
 import { t } from "@/lib/i18n";
 import { profileOnly, settingsGroups, type SettingsTab } from "./sections";
 import { ProposalSettings } from "./ProposalSettings";
@@ -92,6 +93,7 @@ export function SettingsPage() {
           {tab === "weather" && <WeatherSettings />}
           {tab === "client-notifications" && <ClientNotificationSettings />}
           {tab === "email" && <EmailSettings />}
+          {tab === "sending" && <SendingSettings />}
           {tab === "calendars" && <CalendarSettings />}
           {tab === "assistants" && <AssistantSettings />}
           {tab === "maps" && <MapsSettings />}

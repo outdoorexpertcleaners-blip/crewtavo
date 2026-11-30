@@ -76,7 +76,7 @@ export function TextClientDialog({
             ))}
           </div>
         )}
-        {lines?.test_only && <span className="muted small"><Icon name="lock" size={12} /> {t("Test mode: only the test numbers get texts.")}</span>}
+        {lines?.test_only && <span className="muted small"><Icon name="lock" size={12} /> {t("Test mode: texts only go to the test list and the team.")}</span>}
         {problem && <span className="small" style={{ color: "var(--warning)", fontWeight: 600 }}>{problem}</span>}
         <Field label={t("Message")}>
           <textarea className="textarea" rows={4} value={body} maxLength={1600} onChange={(e) => { setBody(e.target.value); if (send.isError) send.reset(); }} disabled={Boolean(problem)} />

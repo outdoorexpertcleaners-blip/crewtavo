@@ -823,8 +823,10 @@ account.post("/auth/email-link", async (c) => {
   const message = { to: email, subject: body.kind === "recovery" ? `Reset your ${sender.name} password` : `Your ${sender.name} sign-in link`, ...renderEmail({ companyName: sender.name, text }), replyTo: sender.email ?? undefined, fromName: sender.name };
   let result = await sendEmail(c.env, message, sender.id);
   // The company mailbox didn't take it: the install's own email still can (Supabase's mailer can't
-  // now, see above).
-  if (!result.sent && sender.id && emailConfigured(c.env)) {
+  // now, see above). Not when the safety lock held it (Settings → Sending): sending it again without
+  // the company would skip the lock. The person here is an active member, so they're on the team and
+  // shouldn't be held; this keeps it that way if that ever changes.
+  if (!result.sent && !result.held && sender.id && emailConfigured(c.env)) {
     console.error("Auth email not sent from the company mailbox", result.reason);
     result = await sendEmail(c.env, message, null);
   }

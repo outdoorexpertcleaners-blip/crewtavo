@@ -103,8 +103,10 @@ describe("Client notifications in Settings", () => {
   const session = (role: string, permissions: string[]) => ({ role, permissions, config: { singleCompany: true, platform: "railway" } }) as never;
   const group = (role: string, permissions: string[], title: string) => settingsGroups(session(role, permissions)).find((g) => g.title === title)?.items.map((i) => i.label) ?? [];
 
-  it("is for the people who see Automations, with booking and email", () => {
-    expect(group("owner", [], "Client communication")).toEqual(["Online booking", "Client notifications", "Email"]);
+  it("is for the people who see Automations, with booking, email and sending", () => {
+    expect(group("owner", [], "Client communication")).toEqual(["Online booking", "Client notifications", "Email", "Sending"]);
+    // The safety lock on texts and emails is the owners' and admins'.
+    expect(group("office", ["settings", "automations"], "Client communication")).not.toContain("Sending");
     expect(group("office", ["automations"], "Client communication")).toContain("Client notifications");
     expect(group("office", ["settings"], "Client communication")).not.toContain("Client notifications");
     expect(group("estimator", ["automations"], "Client communication")).not.toContain("Client notifications");

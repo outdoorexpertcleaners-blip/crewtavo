@@ -236,6 +236,7 @@ lists them all).
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Bot protection on public booking and referral forms. |
 | `CREWTAVO_SCHEDULER` | Set to `off` on extra replicas of `crewtavo`, so background tasks run in one place. |
 | `CREWTAVO_VISITOR_IP` | Only when something other than Railway's edge or one web server is in front of Crewtavo: where visitors' addresses come from (see [Visitors' addresses](#visitors-addresses)). |
+| `SENDING_LOCK` | `test` on a copy that's only for trying things out: every brand stays in test mode under **Settings → Sending**, so the app texts and emails only the test list and the team, and nobody can switch it live. Leave it unset on the copy customers hear from, where an owner switches each brand live. Any value other than `off` or `live` locks (a typo errs on the safe side), and the log says at every start whether the site is locked. |
 | `CREWTAVO_BIND` | Docker only: the address port 8080 answers on. Defaults to `127.0.0.1`, the computer itself, which is all a web server there needs; read [Visitors' addresses](#visitors-addresses) before changing it. |
 | `CREWTAVO_SENTRY_DSN` | Error tracking for the API and the web app (see below). Unset turns it off. |
 | `CREWTAVO_SENTRY_WEB_DSN` | Optional: send the web app's errors to a separate project. Defaults to `CREWTAVO_SENTRY_DSN`. |

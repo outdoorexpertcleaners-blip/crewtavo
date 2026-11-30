@@ -143,6 +143,11 @@ await must(
   "company details",
 );
 
+// The demo business sends to its (made-up) clients: both brands live under Settings → Sending, so the
+// e2e tests see quotes and invoices go out. Only the server's key can change this (the database's
+// sending_settings_guard keeps it as it was for anyone signed in).
+await must(admin.rpc("set_sending_settings", { p_company: company, p_sending: { washing: "live", lights: "live" } }), "sending live");
+
 await must(
   db.from("memberships").insert([
     c({ user_id: crewIds[0], role: "crew_lead", labor_rate: 32 }),

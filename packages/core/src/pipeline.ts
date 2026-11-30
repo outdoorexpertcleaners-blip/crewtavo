@@ -81,3 +81,21 @@ export const quoteBrand = (q: { brand?: string | null; lines: ReadonlyArray<{ na
  */
 export const requestBrand = (r: { brand?: string | null; title: string; quoteBrand?: Brand | null }): Brand =>
   asBrand(r.brand) ?? r.quoteBrand ?? proposalBrand([{ name: r.title }]);
+
+/**
+ * A quote's brand only when something says it: the office's pick, else its lines (lights when one is
+ * a lighting job, else washing). Null for a quote with no brand and no lines yet, where quoteBrand
+ * would guess washing. The safety lock (core/sending.ts) goes by this one: a guess must never let a
+ * text or email out while that brand is in test mode, so a message about "don't know" waits until
+ * both brands are live.
+ */
+export const quoteBrandKnown = (q: { brand?: string | null; lines: ReadonlyArray<{ name: string; category?: string | null }> }): Brand | null =>
+  asBrand(q.brand) ?? (q.lines.length ? proposalBrand(q.lines) : null);
+
+/**
+ * A request's brand only when something says it: the office's pick, else its quote's (when known),
+ * else lights when its title is about Christmas lights. Null otherwise, where requestBrand would guess
+ * washing (see quoteBrandKnown).
+ */
+export const requestBrandKnown = (r: { brand?: string | null; title: string; quoteBrand?: Brand | null }): Brand | null =>
+  asBrand(r.brand) ?? r.quoteBrand ?? (proposalBrand([{ name: r.title }]) === "lights" ? "lights" : null);

@@ -33,6 +33,7 @@ import { cronMatches } from "./lib/cron";
 import { gateway } from "./lib/gateway";
 import { reportError } from "./lib/monitoring";
 import { describeRecovery } from "./lib/recovery";
+import { serverLocked } from "./lib/sending";
 import { previewOf, showcasePage } from "./lib/showcaseTags";
 import { startMonitoring } from "./lib/monitoring-node";
 import { stackServices, withStack } from "./lib/stack";
@@ -124,6 +125,8 @@ server.get("*", (c) => {
 
 const listener = serve({ fetch: server.fetch, port, hostname: "0.0.0.0" }, () => {
   console.log(`App listening on port ${port}${env.APP_URL ? ` (${env.APP_URL})` : ""}`);
+  // Said at every start, so a test site missing its lock (or a live site locked by mistake) shows in the log.
+  console.log(serverLocked(env) ? `Sending: locked in test mode (SENDING_LOCK=${env.SENDING_LOCK}); this site never texts or emails customers.` : "Sending: not locked (SENDING_LOCK isn't set); each brand goes live from Settings → Sending.");
 });
 closeAfterUnreadBodies(listener as HttpServer);
 

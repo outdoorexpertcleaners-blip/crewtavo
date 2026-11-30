@@ -1,7 +1,8 @@
 /**
  * Quo on its app page (routes/quo.ts): the business's phone system, for texting from its own lines,
- * one per brand. Test only until the business goes live: Crewtavo texts only the test numbers here,
- * and a text from any other number is dropped without being kept.
+ * one per brand. Who is texted is Settings → Sending's: while a brand is in test mode the app texts
+ * only the test numbers and the team about it, and a text to its line from anyone else is dropped
+ * without being kept. The test numbers here are Settings → Sending's test phones, the same list.
  *
  * Practice mode tries it all without a Quo account: texts are marked sent without leaving Crewtavo,
  * and "Pretend a reply" files a text from a test number as if it came in. Connecting the real
@@ -12,6 +13,7 @@ import { phoneDisplay as formatPhone } from "@crewtavo/core/phone";
 import type { QuoLine } from "@crewtavo/core/quo";
 import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { Field, FormError } from "@/components/ui/Field";
 import { Icon } from "@/components/ui/Icon";
@@ -62,8 +64,8 @@ function TestOnlyNote() {
     <div className="row" style={{ gap: 10, alignItems: "flex-start" }}>
       <Icon name="lock" size={16} />
       <span className="small">
-        <strong>Test only.</strong> The app texts only the test numbers below, and drops texts from any other number without keeping them. Your customers never hear from this
-        app, and their texts stay in Quo only.
+        <strong>Test mode.</strong> While a brand is in test mode (<Link to="/settings?tab=sending">Settings → Sending</Link>), the app texts only your test numbers and your team
+        about it, and drops texts to its line from any other number without keeping them. Its customers never hear from this app, and their texts stay in Quo only.
       </span>
     </div>
   );
@@ -183,6 +185,7 @@ function TestNumbersCard({ numbers, onChanged }: { numbers: string[]; onChanged:
     <section className="card card-pad stack-sm" aria-labelledby="quo-test-title">
       <h2 id="quo-test-title" className="section-title" style={{ fontSize: 16 }}>Test numbers</h2>
       <TestOnlyNote />
+      <span className="muted small">The same test phone numbers as Settings → Sending: changing them here changes them there.</span>
       <textarea className="input" rows={3} aria-label="Test numbers" value={text} onChange={(e) => { setText(e.target.value); save.reset(); }} />
       <FormError error={save.error} />
       <div className="row"><Button loading={save.isPending} onClick={() => save.mutate()} disabled={text === numbersText(numbers)}>Save test numbers</Button></div>

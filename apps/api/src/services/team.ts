@@ -10,6 +10,7 @@ import { emailAuthLink } from "../lib/auth";
 import { renderEmail } from "../lib/email";
 import { dbError, HttpError, must } from "../lib/http";
 import { sendEmail } from "../lib/notify";
+import { forgetTeam } from "../lib/sending";
 import { adminClient, type Db } from "../lib/supabase";
 
 /** Who's inviting: their client, company, level, and the address links go to. */
@@ -151,6 +152,8 @@ export async function invitePerson(s: TeamScope, body: { email: string; full_nam
   const { error } = await s.db.from("memberships").upsert({ company_id: s.companyId, user_id: userId, role: body.role, role_id: body.role_id ?? null, active: true });
   if (error) throw dbError(error);
 
+  // They're on the team now: the safety lock (Settings → Sending) lets their invite through at once.
+  forgetTeam(s.companyId);
   const sent = await sendInvite(s, { email, name: body.full_name }, link);
   return { user_id: userId, invited: !existing, emailed: sent.sent, reason: sent.sent ? null : sent.reason ?? null, link };
 }

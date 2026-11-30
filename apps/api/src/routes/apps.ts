@@ -15,6 +15,7 @@ import { renderEmail } from "../lib/email";
 import { endConnection, teamConnections } from "../lib/assistants";
 import { appUrl, asJson, dbError, HttpError, isoDate, must, readJson, uuid } from "../lib/http";
 import { emailReady, sendEmail, sendingWorks } from "../lib/notify";
+import { companySending } from "../lib/sending";
 import { checkTwilio, companyTwilio, forgetTwilio, serverTwilio, setSmsWebhook, TwilioProblem, type TwilioSettings } from "../lib/twilio";
 import { adminClient, type Db } from "../lib/supabase";
 import { deleteQuoWebhook, forgetQuo } from "../lib/quo";
@@ -127,6 +128,8 @@ apps.get("/apps", requireUser, requireCompany(ADMINS, "apps"), async (c) => {
   // Lob: whether its key is a test key (cards made but never mailed) or a live one.
   const lobRow = integrations.find((r) => r.provider === "lob" && r.status !== "disconnected");
   const lob = lobRow ? { mode: (lobRow.settings as unknown as LobSettings | null)?.mode ?? null } : null;
+  // Quo's panel shows Settings → Sending's test phones and whether a brand is still in test mode.
+  const sendingNow = await companySending(c.env, c.var.companyId);
   // Without the company's email or the server's, the owners hear about Stripe changes on the bell only.
   const ownersEmailed = await emailReady(c.env, c.var.companyId);
   // Crewtavo's own AI (services/ai.ts): which keys the company added, the one it chose when it has
@@ -166,7 +169,7 @@ apps.get("/apps", requireUser, requireCompany(ADMINS, "apps"), async (c) => {
         ...(entry.id === "stripe" ? { ...(stripe ? { stripe } : {}), owners_emailed: ownersEmailed } : {}),
         ...(entry.id === "abc_supply" && abc ? { supplier: abc } : {}),
         ...(entry.id === "twilio" ? { twilio } : {}),
-        ...(entry.id === "quo" ? { quo: quoState(appUrl(c), c.var.companyId, integrations.find((r) => r.provider === "quo")) } : {}),
+        ...(entry.id === "quo" ? { quo: quoState(appUrl(c), c.var.companyId, integrations.find((r) => r.provider === "quo"), sendingNow) } : {}),
         ...(entry.id === "square" ? { square: squareState(appUrl(c), integrations.find((r) => r.provider === "square")) } : {}),
         ...(entry.id === "lob" ? { lob } : {}),
         ...(entry.id === "google_business" ? { google_business: business } : {}),

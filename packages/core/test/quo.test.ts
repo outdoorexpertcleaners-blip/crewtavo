@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseTestNumbers, quoBrandOf, quoIncomingText, quoLineFor, quoNumberAllowed, quoSettings } from "../src/quo";
+import { sendingSettings } from "../src/sending";
 
 const wash = { id: "PNwash", number: "+14044349990", name: "Main Wash Line" };
 const lights = { id: "PNlights", number: "+14703007296", name: "Main Lighting Line" };
@@ -27,23 +28,35 @@ describe("test numbers", () => {
     expect(() => parseTestNumbers(Array.from({ length: 11 }, (_, i) => `470555${String(1000 + i)}`))).toThrow(/Up to 10/);
   });
 
-  it("are the only numbers a test-only Crewtavo texts or hears from", () => {
-    const s = { test_only: true, test_numbers: ["+14705550101"] };
-    expect(quoNumberAllowed(s, "(470) 555-0101")).toBe(true);
-    expect(quoNumberAllowed(s, "+14045551234")).toBe(false);
-    expect(quoNumberAllowed(s, null)).toBe(false);
-    expect(quoNumberAllowed({ test_only: false, test_numbers: [] }, "+14045551234")).toBe(true);
-    expect(quoNumberAllowed({ test_only: true, test_numbers: [] }, "+14045551234")).toBe(false);
+  it("follow Settings → Sending: the test phones and the team while a brand is in test mode, anyone once it's live", () => {
+    const test = sendingSettings({ test_phones: ["+14705550101"] });
+    expect(quoNumberAllowed(test, "(470) 555-0101", "washing")).toBe(true);
+    expect(quoNumberAllowed(test, "+14045551234", "washing")).toBe(false);
+    expect(quoNumberAllowed(test, null, "washing")).toBe(false);
+    expect(quoNumberAllowed(test, "+14045551234", "lights", { emails: [], phones: ["+14045551234"] })).toBe(true);
+    const washLive = sendingSettings({ washing: "live", test_phones: [] });
+    expect(quoNumberAllowed(washLive, "+14045551234", "washing")).toBe(true);
+    expect(quoNumberAllowed(washLive, "+14045551234", "lights")).toBe(false);
+    // A text about neither brand needs both live.
+    expect(quoNumberAllowed(washLive, "+14045551234", null)).toBe(false);
+    expect(quoNumberAllowed(sendingSettings({ washing: "live", lights: "live" }), "+14045551234", null)).toBe(true);
+    expect(quoNumberAllowed(sendingSettings({ washing: "live", lights: "live" }), "not a number", null)).toBe(false);
   });
 });
 
 describe("which line", () => {
-  it("is the brand's, else whichever is set", () => {
+  it("is the brand's own, and never the other brand's", () => {
     expect(quoLineFor({ lines: { washing: wash, lights } }, "lights")).toBe(lights);
     expect(quoLineFor({ lines: { washing: wash, lights } }, "washing")).toBe(wash);
-    expect(quoLineFor({ lines: { washing: wash, lights } })).toBe(wash);
-    expect(quoLineFor({ lines: { lights } }, "washing")).toBe(lights);
+    expect(quoLineFor({ lines: { lights } }, "washing")).toBeNull();
+    expect(quoLineFor({ lines: { washing: wash } }, "lights")).toBeNull();
     expect(quoLineFor({ lines: {} }, "washing")).toBeNull();
+  });
+
+  it("for a text about no brand is whichever is set, the wash line first", () => {
+    expect(quoLineFor({ lines: { washing: wash, lights } })).toBe(wash);
+    expect(quoLineFor({ lines: { lights } }, null)).toBe(lights);
+    expect(quoLineFor({ lines: {} })).toBeNull();
   });
 
   it("a line is for", () => {

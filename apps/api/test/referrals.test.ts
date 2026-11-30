@@ -194,6 +194,15 @@ describe("an automatic referral ask", () => {
     expect(writes(calls, "PATCH", "referral_asks").map((c) => [c.params.get("id"), c.body])).toEqual([["eq.ra-1", { status: "failed", error: "The mail server said no." }]]);
     expect(writes(calls, "POST", "messages")).toEqual([]);
   });
+
+  it("is skipped, not failed, when test mode holds it (Settings → Sending)", async () => {
+    const calls = asking();
+    const held = "Held: Sending is in test mode, so emails only go to the test list and the team. Switch it live in Settings → Sending.";
+    sendEmail.mockImplementation(async () => ({ sent: false, held: true, reason: held }));
+    expect(await ask()).toMatchObject({ sent: false, skipped: true, detail: held.replace(/\.$/, "") });
+    expect(writes(calls, "PATCH", "referral_asks").map((c) => c.body)).toEqual([{ status: "failed", error: held }]);
+    expect(writes(calls, "POST", "messages")).toEqual([]);
+  });
 });
 
 describe("an ask by hand", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEAD_STAGES, PIPELINE_STAGES, isLeadStage, quoteBrand, quoteStage, requestBrand, requestStage, stageLabel } from "../src/pipeline";
+import { LEAD_STAGES, PIPELINE_STAGES, isLeadStage, quoteBrand, quoteBrandKnown, quoteStage, requestBrand, requestBrandKnown, requestStage, stageLabel } from "../src/pipeline";
 
 describe("the sales board's stages", () => {
   it("are GoHighLevel's, in its order", () => {
@@ -81,5 +81,26 @@ describe("which brand", () => {
     expect(requestBrand({ title: "Christmas lights" })).toBe("lights");
     expect(requestBrand({ title: "House wash", quoteBrand: "lights" })).toBe("lights");
     expect(requestBrand({ brand: "washing", title: "Christmas lights", quoteBrand: "lights" })).toBe("washing");
+  });
+});
+
+describe("a brand only when something says it (for the safety lock)", () => {
+  it("takes the office's pick, else the quote's lines", () => {
+    expect(quoteBrandKnown({ brand: "lights", lines: [] })).toBe("lights");
+    expect(quoteBrandKnown({ brand: null, lines: [{ name: "Bush Lighting Package" }] })).toBe("lights");
+    expect(quoteBrandKnown({ brand: null, lines: [{ name: "House Washing" }] })).toBe("washing");
+  });
+
+  it("is null for a quote with no brand and no lines, where quoteBrand guesses washing", () => {
+    expect(quoteBrand({ brand: null, lines: [] })).toBe("washing");
+    expect(quoteBrandKnown({ brand: null, lines: [] })).toBeNull();
+  });
+
+  it("reads a request's pick, its quote, or a Christmas lights title, and is null otherwise", () => {
+    expect(requestBrandKnown({ brand: "washing", title: "Christmas lights" })).toBe("washing");
+    expect(requestBrandKnown({ brand: null, title: "Estimate", quoteBrand: "lights" })).toBe("lights");
+    expect(requestBrandKnown({ brand: null, title: "Christmas lights for the front" })).toBe("lights");
+    expect(requestBrand({ brand: null, title: "Estimate request" })).toBe("washing");
+    expect(requestBrandKnown({ brand: null, title: "Estimate request" })).toBeNull();
   });
 });

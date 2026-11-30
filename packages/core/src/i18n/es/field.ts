@@ -160,7 +160,7 @@ export default {
   "Lighting line": "Línea de luces",
   "Text {name}": "Mensaje a {name}",
   "Send from": "Enviar desde",
-  "Test mode: only the test numbers get texts.": "Modo de prueba: solo los números de prueba reciben mensajes.",
+  "Test mode: texts only go to the test list and the team.": "Modo de prueba: los mensajes solo van a la lista de prueba y al equipo.",
   "No phone number on file for this client.": "Este cliente no tiene número de teléfono.",
   "This client asked not to get texts.": "Este cliente pidió no recibir mensajes.",
   "Text sent from the {line}": "Mensaje enviado desde la {line}",

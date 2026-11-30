@@ -767,6 +767,8 @@ export async function performAction(env: Env, admin: Db, ctx: RunContext, action
         const email = renderEmail({ companyName: ctx.company.name, logo: baseUrl ? logoImage(baseUrl, ctx.company.id, ctx.company.settings) : null, text: render(action.body, from), footer: companyFooter(ctx.company) });
         return sendEmail(env, { to: person.to, subject: render(action.subject, from), text: email.text, html: email.html, replyTo: ctx.company.email ?? undefined, fromName: ctx.company.name, brand }, ctx.company.id);
       }, "The email wasn't sent.");
+      // Held by Settings → Sending (the brand is in test mode): skipped, not failed, so it isn't tried again or reported as broken.
+      if (!delivery.went.length && delivery.failed.every((f) => f.result?.held)) return new Skip(delivery.failed[0]!.reason.replace(/\.$/, ""));
       if (!delivery.went.length) throw new Error(delivery.failed[0]!.reason);
       await admin.from("messages").insert({
         company_id: ctx.company.id, client_id: client.id, channel: "email", direction: "out", subject: render(action.subject, kept), body: render(action.body, kept),
@@ -814,6 +816,7 @@ export async function performAction(env: Env, admin: Db, ctx: RunContext, action
         await noteRefusedText(admin, client, person.to, result, ctx.company.id);
         return result;
       }, "The text wasn't sent.");
+      if (!delivery.went.length && delivery.failed.every((f) => f.result?.held)) return new Skip(delivery.failed[0]!.reason.replace(/\.$/, ""));
       if (!delivery.went.length) throw new Error(delivery.failed[0]!.reason);
       await admin.from("messages").insert({
         company_id: ctx.company.id, client_id: client.id, channel: "sms", direction: "out", body: render(action.body, kept),
@@ -895,7 +898,8 @@ export async function performAction(env: Env, admin: Db, ctx: RunContext, action
       const result = await sendAutopayInvite(env, admin, {
         companyId: ctx.company.id, clientId: client.id, channel: action.channel === "sms" ? "sms" : "email", baseUrl, createdBy: null, skipIfRecentDays: 7,
       });
-      return result.detail;
+      // Held in test mode (Settings → Sending): skipped, not failed.
+      return result.held ? new Skip(result.detail.replace(/\.$/, "")) : result.detail;
     }
     default:
       throw new Error("Unknown action.");

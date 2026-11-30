@@ -125,7 +125,7 @@ export const emailBusy = (result: { sent: boolean; status?: number; reason?: str
  * months and its results wouldn't see it. One that still isn't counts against the limits as if it
  * went (begin_campaign_send), and its first open or click records it sent (track_campaign_open).
  */
-async function recordSend(admin: Db, id: number, status: "sent" | "failed", reason: string | undefined) {
+async function recordSend(admin: Db, id: number, status: "sent" | "failed" | "skipped", reason: string | undefined) {
   let last = "";
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await pause(250 * attempt);
@@ -262,10 +262,13 @@ export async function sendCampaignEmail(
     buttons: typeof ctx.vars.link === "string" ? { [ctx.vars.link]: linkButton(campaign.key) } : undefined,
   });
   const reason = result.sent ? undefined : (result.reason ?? "The email wasn't sent.");
-  await recordSend(admin, row.id, result.sent ? "sent" : "failed", reason);
+  // Held in test mode (Settings → Sending) is recorded as skipped, not failed.
+  await recordSend(admin, row.id, result.sent ? "sent" : result.held ? "skipped" : "failed", reason);
   // Too many at once, or Resend's own trouble: the run waits and tries again (the send above is
   // recorded failed, so the next try sends it again), rather than failing for someone to retry.
   if (emailBusy(result)) throw new Busy(reason!);
+  // Held by Settings → Sending (the brand is in test mode): the run is skipped, not failed.
+  if (result.held) return new Skip(reason!.replace(/\.$/, ""));
   if (!result.sent) throw new Error(reason);
   // The timeline's copy has the office's link: the client's own can say yes to a card, or tip on one.
   const kept = { ...ctx, vars: await officeVars(env, ctx, baseUrl) };

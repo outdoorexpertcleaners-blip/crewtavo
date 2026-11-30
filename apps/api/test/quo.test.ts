@@ -1,6 +1,7 @@
 /**
- * Quo (lib/quo.ts, routes/quo.ts): texts go from the brand's line, only to test numbers while it's
- * test only, and nowhere at all in practice mode; Quo's webhook signature is checked. fetch is
+ * Quo (lib/quo.ts, routes/quo.ts): texts go from the brand's line and never the other brand's, and
+ * nowhere at all in practice mode; Quo's webhook signature is checked. (Who may be texted while a
+ * brand is in test mode is Settings → Sending's: sendingLocks.test.ts.) fetch is
  * stubbed: the database answers from the rows each test gives, and Quo's API records what it's sent.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -81,12 +82,13 @@ describe("a text through Quo", () => {
     expect(quo.map((q) => q.body.from)).toEqual(["PNwash", "PNwash"]);
   });
 
-  it("isn't sent at all to a number that isn't a test number", async () => {
-    const { co, rows } = await withQuo({ test_numbers: ["+14705550101"], lines: { washing: wash } });
+  // Who may be texted at all is Settings → Sending's, tested in sendingLocks.test.ts.
+  it("isn't sent from the wash line when it's about lights and there's no lights line", async () => {
+    const { co, rows } = await withQuo({ lines: { washing: wash } });
     const { quo, twilio } = serve(rows);
-    const result = await sendSms(env, { to: "+14045551234", body: "Hi" }, co);
+    const result = await sendSms(env, { to: "+14045551234", body: "Your lights quote", brand: "lights" }, co);
     expect(result.sent).toBe(false);
-    expect(result.reason).toMatch(/test mode/);
+    expect(result.reason).toMatch(/christmas lights line isn't set up in Apps → Quo/);
     expect(quo).toHaveLength(0);
     expect(twilio()).toBe(0);
   });

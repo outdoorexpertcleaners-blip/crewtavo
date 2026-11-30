@@ -13,11 +13,13 @@
 import { renderTemplate } from "@crewtavo/core";
 import { HUB_HOME_BUTTON, trackableLinks } from "@crewtavo/core/campaigns";
 import { marketingOn } from "@crewtavo/core/marketing";
+import { allLive } from "@crewtavo/core/sending";
 import type { Env } from "../env";
 import { firstName, renderEmail } from "../lib/email";
 import { dbError, HttpError, must } from "../lib/http";
 import { clientLink } from "../lib/links";
 import { emailReady, sendEmail } from "../lib/notify";
+import { companySending } from "../lib/sending";
 import { adminClient, type Db } from "../lib/supabase";
 import { CAMPAIGN_LINK_DAYS, trackedLinks } from "./automatedCampaigns";
 import { companyAddress } from "./automations";
@@ -178,8 +180,10 @@ export async function processCampaigns(env: Env, options: { campaignId?: string;
           await release(admin, token, rest(index)); // rate limited: the rest go next run
           break;
         }
-        await record(admin, token, [r.id], result.sent ? "sent" : "failed", result.sent ? undefined : (result.reason ?? "Not sent"));
+        // Held by Settings → Sending (switched back to test after it was scheduled): skipped, with why.
+        await record(admin, token, [r.id], result.sent ? "sent" : result.held ? "skipped" : "failed", result.sent ? undefined : (result.reason ?? "Not sent"));
         if (result.sent) sent++;
+        else if (result.held) skipped++;
         else failed++;
         if ((index + 1) % COUNTS_EVERY === 0 && index + 1 < claimed.length) await writeCampaignCounts(admin, campaign.id);
       }
@@ -208,6 +212,16 @@ export async function requireCampaignsOn(db: Db, companyId: string) {
   const company = must(await db.from("companies").select("settings").eq("id", companyId).maybeSingle());
   if (!marketingOn(company.settings as Record<string, unknown> | null)) {
     throw new HttpError(409, "Marketing is off, so campaigns can't be sent. An owner or admin can install it again in Apps.");
+  }
+}
+
+/**
+ * A campaign goes to many customers about no one brand, so it starts (or is scheduled) only once both
+ * brands are live in Settings → Sending. A test copy still goes to the test list and the team.
+ */
+export async function requireSendingLive(env: Env, companyId: string) {
+  if (!allLive(await companySending(env, companyId))) {
+    throw new HttpError(409, "Campaigns go to customers, so they can only be sent once washing and Christmas lights are both live in Settings → Sending. Send a test copy to try it.");
   }
 }
 
@@ -240,6 +254,7 @@ export async function startCampaign(env: Env, db: Db, companyId: string, id: str
   await requireCampaignsOn(db, companyId);
   await requireCampaignEmail(env, companyId);
   await requireSenderAddress(db, companyId);
+  await requireSendingLive(env, companyId);
   const campaign = await loadCampaign(db, companyId, id);
   if (campaign.status !== "draft") throw new HttpError(409, "This campaign has already been sent or scheduled.");
   if (!campaign.subject.trim()) throw new HttpError(400, "Add a subject line first.");

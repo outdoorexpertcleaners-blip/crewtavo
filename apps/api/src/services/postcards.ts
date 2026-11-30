@@ -23,6 +23,7 @@
  */
 import { audienceKeys, type CampaignAudience } from "@crewtavo/core/campaigns";
 import { marketingOn } from "@crewtavo/core/marketing";
+import { allLive } from "@crewtavo/core/sending";
 import { CANT_SHARE, type CantShare } from "@crewtavo/core/social";
 import { addressLine, backFit, backHtml, frontHtml, mailable, messageProblem, POSTCARD_SIZE_INFO, postcardMessage, type AddressProblem, type MailingAddress, type PostcardSize } from "@crewtavo/core/postcards";
 import type { Env } from "../env";
@@ -33,6 +34,7 @@ import { firstName } from "../lib/email";
 import { dbError, HttpError, must } from "../lib/http";
 import { allowStrict } from "../lib/limit";
 import { reportError } from "../lib/monitoring";
+import { companySending } from "../lib/sending";
 import { shareJpeg, ShareImageError } from "../lib/shareImage";
 import { storedFile } from "../lib/storedFile";
 import { adminClient, type Db } from "../lib/supabase";
@@ -181,6 +183,12 @@ async function makeFront(admin: Db, db: Db, companyId: string, campaign: { id: s
 }
 
 /**
+ * Why a live Lob key mails nothing while a brand is in test mode. Physical mail can't be sent to a
+ * test list, so it waits for both brands. A test key still makes cards without mailing them.
+ */
+export const POSTCARDS_HELD = "Postcards go to customers' mailboxes, so a live Lob key mails them only once washing and Christmas lights are both live in Settings → Sending. A Lob test key still makes cards without mailing them.";
+
+/**
  * What stands in the way of mailing a draft, in the order someone would fix it, or null. `lob` is
  * the company's connection; the counting is the database's (at Send).
  */
@@ -315,6 +323,8 @@ async function readyToMail(env: Env, db: Db, companyId: string, id: string, ask:
   }
   // A test key spends nothing, so the office can try a campaign with it; a live one is an owner's or admin's to send.
   if (lob.mode === "live" && !ask.sendLive) throw new HttpError(403, ASK_AN_ADMIN);
+  // Real cards reach customers' mailboxes: only once every brand is live (Settings → Sending).
+  if (lob.mode === "live" && !allLive(await companySending(env, companyId))) throw new HttpError(409, POSTCARDS_HELD);
   return { admin, campaign, company, lob, size, link };
 }
 
@@ -443,6 +453,11 @@ export async function processPostcards(env: Env, options: { campaignId?: string 
       await stop("Lob was disconnected, so the rest weren't mailed.");
       continue;
     }
+    // Switched back to test mode (Settings → Sending) since Send: no more real cards.
+    if (lob.mode === "live" && !allLive(await companySending(env, campaign.company_id))) {
+      await stop(`${POSTCARDS_HELD} The rest weren't mailed.`);
+      continue;
+    }
     if (lob.mode !== campaign.mode) {
       await stop(lob.mode === "live"
         ? "The Lob key was changed to a live key after this was sent as a test, so nothing more was made. Send a copy to mail it for real."
@@ -489,6 +504,15 @@ export async function processPostcards(env: Env, options: { campaignId?: string 
         if (live.error || client.error) break;
         if (live.data?.status !== "sending") {
           for (const rest of batch.slice(index)) await admin.rpc("finish_postcard_recipient", { p_id: rest.id, p_token: token, p_status: "skipped", p_error: "Campaign stopped" });
+          counts.skipped += batch.length - index;
+          next = batch.length;
+          break;
+        }
+        // Switched back to test mode (Settings → Sending) mid-batch: no more real cards. Checked per
+        // card, not only per run, as the switch can come while a batch is being mailed.
+        if (lob.mode === "live" && !allLive(await companySending(env, campaign.company_id))) {
+          await stop(`${POSTCARDS_HELD} The rest weren't mailed.`);
+          for (const rest of batch.slice(index)) await admin.rpc("finish_postcard_recipient", { p_id: rest.id, p_token: token, p_status: "skipped", p_error: "Held: sending was switched back to test mode" });
           counts.skipped += batch.length - index;
           next = batch.length;
           break;

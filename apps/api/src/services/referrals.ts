@@ -145,6 +145,9 @@ export async function sendReferralAsk(env: Env, admin: Db, args: ReferralAskArgs
   if (!result.sent) {
     const reason = result.reason ?? "The email wasn't sent.";
     await admin.from("referral_asks").update({ status: "failed", error: reason.slice(0, 500) }).eq("id", id);
+    // Held in test mode (Settings → Sending): an automatic ask is skipped, not failed, so its
+    // automation doesn't show as broken. The row stays as not sent, saying why.
+    if (result.held && automatic) return skipped(reason.replace(/\.$/, ""));
     throw new Error(reason);
   }
   await admin.from("messages").insert({

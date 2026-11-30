@@ -156,6 +156,17 @@ describe("an automatic first ask", () => {
     await expect(ask({ channel: "sms", client: { ...ANA, email: null } as never })).rejects.toBeInstanceOf(WaitUntil);
   });
 
+  it("is skipped, not failed, when test mode holds it (Settings → Sending), and asked by hand it says why", async () => {
+    const held = "Held: Washing is in test mode, so emails only go to the test list and the team. Switch it live in Settings → Sending.";
+    sendEmail.mockImplementation(async () => ({ sent: false, held: true, reason: held }));
+    const calls = asking();
+    expect(await ask()).toMatchObject({ sent: false, skipped: true, detail: held.replace(/\.$/, "") });
+    // Kept as not sent (which doesn't count toward the 6 months), saying why.
+    expect(writes(calls, "PATCH", "review_requests")[0]?.body).toMatchObject({ status: "failed", error: held });
+    asking();
+    await expect(ask({ automatic: false })).rejects.toThrow(/^Held: /);
+  });
+
   it.each([
     [{ review_opt_out: true }, "Ana Smith asked not to get review requests"],
     [{ marketing_opt_out: true }, "Ana Smith unsubscribed from marketing"],

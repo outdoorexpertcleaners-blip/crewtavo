@@ -13,6 +13,12 @@
  * { sent: false } plus the reason; the UI can then offer the link to copy instead.
  * How each send for a company went is noted (noteSending), so its owners and admins hear on the bell
  * and by push when its email or texts stop going out, and not only on Settings → Email.
+ *
+ * Before any of that, a company's email or text passes the safety lock (Settings → Sending,
+ * lib/sending.ts): while its brand is in test mode it goes only to the test list and the team, and
+ * anything else is held: not sent, { sent: false, held: true } with the reason, and not counted as
+ * sending failing. Email and texts with no company (the server's own: sign-in links for an account
+ * that isn't one business's) aren't held.
  */
 import { isPersonalMailDomain, isPlaceholderEmail } from "@crewtavo/core/email";
 import { brandName, spokenName } from "@crewtavo/core/proposal";
@@ -21,8 +27,10 @@ import { decryptJson } from "./crypto";
 import { reportError } from "./monitoring";
 import { smtpSend, SmtpError, type SmtpSettings } from "./smtp";
 import { adminClient } from "./supabase";
-import { quoBrandOf, quoLineFor, quoNumberAllowed } from "@crewtavo/core/quo";
+import { quoBrandOf, quoLineFor } from "@crewtavo/core/quo";
+import { isHeldReason, sendingBrandName } from "@crewtavo/core/sending";
 import { companyQuo, postQuoMessage, type QuoAccount } from "./quo";
+import { logHeld, sendingAllowed } from "./sending";
 import { companyTwilio, postMessage, twilioFor, type TwilioAccount } from "./twilio";
 
 export interface SendResult {
@@ -35,6 +43,23 @@ export interface SendResult {
   status?: number;
   /** Twilio's error code when it refused a text: 21610 is a number that texted STOP. */
   code?: number;
+  /**
+   * Held by the safety lock (Settings → Sending): its brand is in test mode and the recipient isn't on
+   * the test list or the team. Nothing is wrong with sending, and trying again won't send it.
+   */
+  held?: true;
+}
+
+/**
+ * The safety lock, asked before every email and text a company sends (lib/sending.ts): null when it
+ * may go, else what the caller gets back instead of sending. Never throws: when the settings can't be
+ * read, it holds.
+ */
+async function held(env: Env, companyId: string, message: { channel: "email" | "sms"; to: string; brand?: "washing" | "lights" | null }): Promise<SendResult | null> {
+  const decision = await sendingAllowed(env, companyId, message);
+  if (decision.allowed) return null;
+  logHeld(companyId, message);
+  return { sent: false, held: true, reason: decision.reason };
 }
 
 export interface EmailMessage {
@@ -51,6 +76,12 @@ export interface EmailMessage {
    * lights mailbox when one is connected; anything else, or none, from the main sender.
    */
   brand?: "washing" | "lights" | null;
+  /**
+   * The brand the safety lock checks, when it isn't `brand`: a line or mailbox someone picked that
+   * may not be the client's own (core sending.ts lockBrand). Null checks it as about no brand (both
+   * live). Left out, the lock checks `brand`.
+   */
+  lockBrand?: "washing" | "lights" | null;
 }
 
 /**
@@ -215,6 +246,11 @@ export async function checkMailbox(env: Env, companyId: string, mailbox: Mailbox
 export async function sendEmail(env: Env, message: EmailMessage, companyId?: string | null, options: { only?: boolean } = {}): Promise<SendResult> {
   // A sub's stand-in address (a sign-in without an email of their own) never gets anything.
   if (isPlaceholderEmail(message.to)) return { sent: false, reason: "They have no email address. Text them instead." };
+  // The safety lock comes first, so a held email never reaches any mailbox or service.
+  if (companyId) {
+    const hold = await held(env, companyId, { channel: "email", to: message.to, brand: message.lockBrand !== undefined ? message.lockBrand : (message.brand ?? null) });
+    if (hold) return hold;
+  }
   if (companyId && message.brand === "lights") {
     const lights = await loadMailbox(env, companyId, LIGHTS_MAILBOX).catch(() => null);
     if (!lights && options.only) return { sent: false, reason: "The Christmas lights mailbox isn't connected." };
@@ -286,7 +322,8 @@ const OWN_TWILIO_FIX = "Reminders and other texts won't reach anyone until it's 
  */
 export async function noteSending(env: Env, companyId: string, channel: "email" | "sms", result: SendResult, ownTwilio = false): Promise<void> {
   const problem = result.sent ? null : sendProblem(result);
-  if (problem === "unset" || problem === "recipient") return;
+  // A message held in test mode says nothing about whether sending works.
+  if (problem === "unset" || problem === "recipient" || problem === "held") return;
   const key = `${companyId}:${channel}`;
   if (!problem && Date.now() - (working.get(key) ?? 0) < WORKING_MS) return;
   // After a failure, the next send that works is always reported, to clear it.
@@ -320,13 +357,15 @@ export async function sendingWorks(env: Env, companyId: string, channel: "email"
 const TWILIO_BAD_NUMBER = [21211, 21214, 21217, 21610, 21612, 21614];
 
 /**
- * Why an email or text didn't go, for whoever decides whether to try again: "unset" (nothing is set
- * up to send with), "recipient" (that one address or number can't be sent to, so another try won't
- * help and nothing is wrong with the company's sending), "sign_in" (the mailbox, key or account was
- * refused) or "provider" (anything else: unreachable, a limit, an outage).
+ * Why an email or text didn't go, for whoever decides whether to try again: "held" (the safety lock
+ * kept it back: its brand is in test mode, so another try won't send it either), "unset" (nothing is
+ * set up to send with), "recipient" (that one address or number can't be sent to, so another try
+ * won't help and nothing is wrong with the company's sending), "sign_in" (the mailbox, key or account
+ * was refused) or "provider" (anything else: unreachable, a limit, an outage).
  */
-export function sendProblem(result: SendResult): "unset" | "recipient" | "sign_in" | "provider" {
+export function sendProblem(result: SendResult): "held" | "unset" | "recipient" | "sign_in" | "provider" {
   const reason = result.reason ?? "";
+  if (result.held || isHeldReason(reason)) return "held";
   if (/isn't set up/i.test(reason)) return "unset";
   if (TWILIO_BAD_NUMBER.includes(result.code ?? 0) || /wouldn't send to that address|isn't a valid email address|email address isn't valid|have no email address/i.test(reason)) return "recipient";
   if (result.status === 401 || result.status === 403 || /password|sign-in|didn't accept|turned off/i.test(reason)) return "sign_in";
@@ -437,8 +476,14 @@ async function mailpit(env: Env, message: EmailMessage & { from?: string }): Pro
  * `companyId` (sends nobody is watching: notifications, automations, review asks), how it went is
  * also noted, so its owners hear when texts stop going out (noteSending).
  */
-export async function sendSms(env: Env, message: { to: string; body: string; company?: string | null; brand?: "washing" | "lights" | null }, companyId?: string | null): Promise<SendResult> {
+export async function sendSms(env: Env, message: { to: string; body: string; company?: string | null; brand?: "washing" | "lights" | null; lockBrand?: "washing" | "lights" | null }, companyId?: string | null): Promise<SendResult> {
   const whose = companyId ?? message.company ?? null;
+  // The safety lock comes first, so a held text never reaches Quo, Twilio or Mailpit.
+  if (whose) {
+    // lockBrand (see EmailMessage) when the line was picked by hand.
+    const hold = await held(env, whose, { channel: "sms", to: message.to, brand: message.lockBrand !== undefined ? message.lockBrand : (message.brand ?? null) });
+    if (hold) return hold;
+  }
   const quo = whose ? await companyQuo(env, whose).catch(() => null) : null;
   if (quo) {
     const result = await quoOut(quo, message);
@@ -469,13 +514,18 @@ async function noteTwilioHealth(env: Env, companyId: string, account: TwilioAcco
 }
 
 /**
- * A text through the company's Quo: from the line for its brand. While Quo is test only, a number
- * that isn't on the test list isn't texted at all; in practice mode nothing leaves Crewtavo.
+ * A text through the company's Quo: from the line for its brand, never the other brand's (sendSms has
+ * already checked the safety lock). In practice mode nothing leaves the app.
  */
 async function quoOut(quo: QuoAccount, message: { to: string; body: string; brand?: "washing" | "lights" | null }): Promise<SendResult> {
-  if (!quoNumberAllowed(quo.settings, message.to)) return { sent: false, reason: "Not sent: Quo is in test mode, so it only texts the test numbers on Apps → Quo." };
   const line = quoLineFor(quo.settings, message.brand ?? null);
   if (quo.settings.practice) return { sent: true, id: `practice-${crypto.randomUUID()}`, ...(line ? { line: quoBrandOf(quo.settings, line.id) ?? "washing" } : {}) };
+  // A text about one brand with no line of its own: not sent from the other brand's line. Said as
+  // "isn't set up", so it isn't taken for texting being broken.
+  if (!line && message.brand) {
+    const other = message.brand === "lights" ? "wash" : "lighting";
+    return { sent: false, reason: `Not sent: the ${sendingBrandName(message.brand).toLowerCase()} line isn't set up in Apps → Quo, and these texts never go from the ${other} line.` };
+  }
   if (!line || !quo.apiKey) return { sent: false, reason: "Quo has no line to text from. Pick one on Apps → Quo." };
   const brand = quoBrandOf(quo.settings, line.id) ?? undefined;
   return { ...(await postQuoMessage(quo.apiKey, line, message)), ...(brand ? { line: brand } : {}) };

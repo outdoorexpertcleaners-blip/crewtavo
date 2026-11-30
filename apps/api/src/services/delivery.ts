@@ -58,7 +58,7 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
   const { data, error } = await admin.rpc("claim_notification_deliveries", { p_min_age_seconds: options.minAgeSeconds ?? 45, p_limit: BATCH });
   if (error) throw new Error(error.message);
   const claimed = (data ?? []) as Row[];
-  const counts = { claimed: claimed.length, email: 0, sms: 0, push: 0, failed: 0 };
+  const counts = { claimed: claimed.length, email: 0, sms: 0, push: 0, failed: 0, held: 0 };
   if (!claimed.length) return counts;
   // One token for the whole batch: only what this run still holds is marked with it.
   const token = claimed[0]!.delivery_token!;
@@ -184,8 +184,11 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
             await note(ids, "email", "sent");
           } else if (problem !== "unset") {
             // (With no email set up at all there's nothing to send with, so nothing to try again.)
-            counts.failed++;
-            if (problem === "recipient") {
+            // Held in test mode (Settings → Sending) isn't a failure, and goes no better on another
+            // try, like a bad address.
+            if (problem === "held") counts.held++;
+            else counts.failed++;
+            if (problem === "recipient" || problem === "held") {
               await note(ids, "email", "failed");
               add(never, ids, "email", reason);
             } else {
@@ -212,8 +215,11 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
             counts.sms++;
             await note(ids, "sms", "sent");
           } else {
-            counts.failed++;
-            if (sendProblem(result) === "recipient") {
+            const problem = sendProblem(result);
+            // Held in test mode, as for email above.
+            if (problem === "held") counts.held++;
+            else counts.failed++;
+            if (problem === "recipient" || problem === "held") {
               await note(ids, "sms", "failed");
               add(never, ids, "sms", reason);
             } else {

@@ -9,7 +9,7 @@ import type { IconName } from "@/components/ui/Icon";
 import { msg } from "@/lib/i18n";
 import { can, hasRole, isSub, type Session } from "@/lib/session";
 
-export type SettingsTab = "profile" | "company" | "payments" | "schedule" | "address" | "hosting" | "storage" | "team" | "roles" | "crews" | "sales-areas" | "prices" | "templates" | "proposal" | "contracts" | "checklists" | "custom-fields" | "client-notifications" | "email" | "calendars" | "assistants" | "maps" | "data" | "license" | "weather";
+export type SettingsTab = "profile" | "company" | "payments" | "schedule" | "address" | "hosting" | "storage" | "team" | "roles" | "crews" | "sales-areas" | "prices" | "templates" | "proposal" | "contracts" | "checklists" | "custom-fields" | "client-notifications" | "email" | "calendars" | "assistants" | "maps" | "data" | "license" | "weather" | "sending";
 export type SettingsItem = { label: string; icon: IconName; keywords: string } & ({ tab: SettingsTab } | { to: string });
 
 /**
@@ -62,6 +62,8 @@ export function settingsGroups(session: Session): Array<{ title: string; items: 
         // The same people as Automations, since each switch is one of its rules.
         isOffice && can(session, "automations") && { tab: "client-notifications", label: "Client notifications", icon: "bell", keywords: "reminders follow-ups notifications visit booked moved rescheduled cancelled confirmation reminder assessment on my way quote invoice past due review job follow-up emails texts" },
         managesEmail && { tab: "email", label: "Email", icon: "mail", keywords: "smtp outgoing mail sender gmail outlook mailbox" },
+        // The safety lock on texts and emails to customers (SendingSettings.tsx): owners and admins.
+        isAdmin && can(session, "settings") && { tab: "sending", label: "Sending", icon: "lock", keywords: "test mode live go live safety lock test list test numbers test emails customers texts emails hold held send to customers switch on" },
       ],
     },
     {
