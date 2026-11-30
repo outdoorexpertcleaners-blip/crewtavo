@@ -4496,6 +4496,12 @@ isOneToOne: false
 "updated_at": string
             }[]
                            },
+"backup_file_object":
+{ Args: { "p_company": string,"p_name": string }; Returns: {
+              "bytes": number,
+"name": string
+            }[]
+                           },
 "claim_backup":
 { Args: { "p_kind": string,"p_since"?: string,"p_tries"?: number }; Returns: string
                            },

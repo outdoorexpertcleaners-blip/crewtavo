@@ -49,17 +49,29 @@ def run(script: str, out: Path) -> dict:
 
 
 def app_backup_step(out: Path, lines: list, problems: list):
-    """The app's database backup and files (app_backup.py), when its key is in the Keychain."""
-    import app_backup
-    if not app_backup.has_key():
-        log.info("run_backup: no app backup key in the Keychain, app backup skipped")
-        return
-    r = subprocess.run([sys.executable, str(HERE / "app_backup.py"), "--out", str(out / "app")],
-                       cwd=HERE, capture_output=True, text=True, timeout=3600)
+    """The app's database backup and files (app_backup.py), when its key is in the Keychain.
+
+    Whatever goes wrong here (even the app step hanging) is only noted as a problem, so the rest of
+    the night's backup still reaches Google Drive and SUMMARY.txt is still written. app_backup.py
+    stops starting new files after 40 minutes; the 2-hour limit leaves room for the downloads still
+    going then and a slow database download.
+    """
     try:
-        res = json.loads(r.stdout[r.stdout.index("{"):])
-    except ValueError:
-        res = {"status": "error", "problems": [(r.stderr or r.stdout)[-300:]]}
+        import app_backup
+        if not app_backup.has_key():
+            log.info("run_backup: no app backup key in the Keychain, app backup skipped")
+            return
+        r = subprocess.run([sys.executable, str(HERE / "app_backup.py"), "--out", str(out / "app"),
+                            "--max-minutes", "40", "--no-notify"],
+                           cwd=HERE, capture_output=True, text=True, timeout=7200)
+        try:
+            res = json.loads(r.stdout[r.stdout.index("{"):])
+        except ValueError:
+            res = {"status": "error", "problems": [(r.stderr or r.stdout)[-300:]]}
+    except Exception as e:  # subprocess.TimeoutExpired included
+        log.error("run_backup: app backup failed: %s", e)
+        problems.append(f"App backup FAILED: {e}")
+        return
     b, f = res.get("backup"), res.get("files")
     if b:
         lines.append(f"App database     {b['name']}  {b['bytes'] / 1_000_000:.1f} MB")
@@ -71,14 +83,21 @@ def app_backup_step(out: Path, lines: list, problems: list):
 
 
 def copy_new_files(src: Path, dest: Path) -> int:
-    """Copies files that are new or a different size into dest (the rolling copy of the app's files)."""
+    """Copies files that are new or changed into dest (the rolling copy of the app's files).
+
+    Changed = a different size or a different modified time: app_backup.py writes a changed file
+    afresh, so one replaced in the app by another of the same size still gets a new time. copy2 keeps
+    the time on the Drive copy, so an unchanged file matches (to within 2 seconds, for Drive's rounding).
+    """
     copied = 0
     for f in src.rglob("*"):
         if not f.is_file() or f.name.endswith(".part"):
             continue
         d = dest / f.relative_to(src)
-        if d.is_file() and d.stat().st_size == f.stat().st_size and f.name != ".manifest.json":
-            continue
+        if d.is_file() and f.name != ".manifest.json":
+            fs, ds = f.stat(), d.stat()
+            if ds.st_size == fs.st_size and abs(ds.st_mtime - fs.st_mtime) <= 2:
+                continue
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, d)
         copied += 1

@@ -39,7 +39,7 @@ export function BackupKeyCard() {
       <div className="stack-sm" style={{ gap: 2 }}>
         <strong>Nightly backup key</strong>
         <span className="muted small">
-          Lets the office Mac copy the newest database backup and your photos and files every night, so there&apos;s a copy away from where the app runs. It can only download them, only for this business: it can&apos;t sign in, change anything or bring anything in. Put it in the Mac&apos;s Keychain (service oe-app-backup, account live).
+          Lets the office Mac copy the newest database backup and your photos and files every night, so there&apos;s a copy away from where the app runs. It can only download them: it can&apos;t sign in, change anything or bring anything in. The photos and files are only this business&apos;s, but the database backup is the whole app&apos;s, so it holds every business that uses this app. Put it in the Mac&apos;s Keychain (service oe-app-backup, account live).
         </span>
         <span className="muted small">
           Anyone with this key can download everything the business keeps here, so keep it only in the Keychain. Turn it off here if the Mac is lost.

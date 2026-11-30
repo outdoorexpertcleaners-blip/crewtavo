@@ -18,11 +18,12 @@
  *                                               last changed, by path, a page at a time
  *   GET    /api/off-site/files/download?path=   one of those files, streamed
  *
- * A database backup holds everything (every client, the team's pay, sign-ins), which is why the
- * owner's own downloads ask for their password (routes/backups.ts). The key stands in for that
- * password on the Mac, so it's the owner's alone to make or turn off, making one is on record and on
- * every owner's bell, it's shown once and only its SHA-256 hash is kept, and it only reads: it lists
- * and downloads, and changes nothing but the time it was last used. A key's downloads go in the
+ * A database backup holds everything (every client, the team's pay, sign-ins, and every business on
+ * the app, as the owner's own download does; only the stored files are the key's business's alone),
+ * which is why the owner's own downloads ask for their password (routes/backups.ts). The key stands
+ * in for that password on the Mac, so it's the owner's alone to make or turn off, making one is on
+ * record and on every owner's bell, it's shown once and only its SHA-256 hash is kept, and it only
+ * reads: it lists and downloads, and changes nothing but the time it was last used. A key's downloads go in the
  * activity quietly (a bell every night would teach owners to ignore the bell).
  */
 import { Hono, type Context } from "hono";
@@ -36,6 +37,7 @@ import { dbError, HttpError } from "../lib/http";
 import { allow } from "../lib/limit";
 import { sha256Hex } from "../lib/recovery";
 import { adminClient } from "../lib/supabase";
+import { clientIp } from "../lib/visitor";
 import { backupFileName, backupStatus, listBackups, openBackup } from "../services/backups";
 import { tellOwners } from "./apps";
 
@@ -66,8 +68,8 @@ const withBackupKey = createMiddleware<AppEnv>(async (c, next) => {
   const { data, error } = await admin.from("backup_keys").select("id, company_id").eq("key_hash", await sha256Hex(token)).maybeSingle();
   if (error) throw dbError(error);
   if (!data) {
-    const from = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-    if (!(await allow(c.env, `backup-key:${from}`, WRONG_KEYS_PER_HOUR, 3600))) throw new HttpError(429, "Too many tries. Wait an hour and try again.");
+    // The address as the app counts visitors (lib/visitor.ts), not a header the caller could make up.
+    if (!(await allow(c.env, `backup-key:${clientIp(c)}`, WRONG_KEYS_PER_HOUR, 3600))) throw new HttpError(429, "Too many tries. Wait an hour and try again.");
     throw new HttpError(401, "That backup key isn't right, or it was turned off. Make a new one in Settings → Your data.");
   }
   c.set("companyId", data.company_id);
@@ -136,11 +138,16 @@ backupKey.get("/off-site/backups/:id", withBackupKey, async (c) => {
 /**
  * A stored file's path, if it's this business's: under its own folder of the files bucket, with no
  * empty or "." / ".." parts, so a path can't reach another business's files or anything else.
+ * Storage's client puts the path into the download's URL as it is, without escaping it, and a URL
+ * folds an encoded "%2e%2e" into ".." on the way; so a "%" (and "?" or "#", which would end the
+ * path there) is refused too. Storage doesn't allow "%" or "#" in a file's name, and a "?" in one
+ * couldn't be downloaded this way anyway, so no real file is turned away. The download also only
+ * fetches a name that's really there (backup_file_object).
  */
 export function businessFilePath(companyId: string, path: string | undefined): string | null {
   if (!path || path.length > 1024 || !path.startsWith(`${companyId}/`)) return null;
   const parts = path.split("/");
-  if (parts.some((p) => !p || p === "." || p === ".." || p.includes("\\") || /[\u0000-\u001f]/.test(p))) return null;
+  if (parts.some((p) => !p || p === "." || p === ".." || /[\\%?#\u0000-\u001f\u007f]/.test(p))) return null;
   return path;
 }
 
@@ -168,7 +175,13 @@ backupKey.get("/off-site/files/download", withBackupKey, async (c) => {
   if (!(await allow(c.env, `backup-key-files:${c.var.companyId}`, FILE_DOWNLOADS_PER_HOUR, 3600))) {
     throw new HttpError(429, "That's a lot of files this hour. The rest come next time.");
   }
-  const { data, error } = await adminClient(c.env).storage.from("files").download(path).asStream();
+  const admin = adminClient(c.env);
+  // Only a name that's really one of the business's stored files is fetched, exactly as listed.
+  const found = await admin.rpc("backup_file_object", { p_company: c.var.companyId, p_name: path });
+  if (found.error) throw dbError(found.error);
+  const row = (found.data ?? [])[0] as { name: string } | undefined;
+  if (!row || row.name !== path) throw new HttpError(404, "That file isn't there.");
+  const { data, error } = await admin.storage.from("files").download(row.name).asStream();
   if (error || !data) throw new HttpError(404, "That file isn't there.");
   return new Response(data, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
 });

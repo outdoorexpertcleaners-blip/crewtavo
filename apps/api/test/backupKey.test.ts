@@ -69,6 +69,12 @@ function seed(role = "owner") {
       .map(([name, bytes]) => ({ name, bytes: bytes.byteLength, etag: "0123456789ABCDEF0123456789abcdef", updated_at: "2026-11-29T12:00:00Z" }));
     return all.slice(0, Number(args.p_limit));
   };
+  // As the database: a business's own file, by its exact name, or nothing (backup_keys_test.sql).
+  world.db.rpc.backup_file_object = (args) => {
+    const name = String(args.p_name);
+    const file = world.db.files[name];
+    return file && name.startsWith(`${args.p_company}/`) ? [{ name, bytes: file.byteLength }] : [];
+  };
   world.db.rpc.import_cf_ghl = () => {
     throw new Error("nothing should be imported");
   };
@@ -160,6 +166,34 @@ describe("with the backup key", () => {
     for (const path of [`${OTHER}/visits/v9/theirs.jpg`, `${CO}/../${OTHER}/visits/v9/theirs.jpg`, `${CO}/visits//a.jpg`, `${CO}/nothing-here.jpg`, ""]) {
       expect((await asKey(`/api/off-site/files/download?path=${encodeURIComponent(path)}`)).status, path).toBe(404);
     }
+  });
+
+  it("refuses a path with an encoded \"..\" (a URL would fold it away), without going near Storage", async () => {
+    await withBackupKey();
+    // Stored under those very names, so only the path check stands between them and a download.
+    const sneaky = [
+      `${CO}/%2e%2e/${OTHER}/visits/v9/theirs.jpg`,
+      `${CO}/%2E%2E/%2e%2e/backups/crewtavo-backup-20261129-0705.dump`,
+      `${CO}/%252e%252e/${OTHER}/visits/v9/theirs.jpg`,
+      `${CO}/visits/v1/a.jpg?x=1`,
+      `${CO}/visits/v1/a.jpg#x`,
+    ];
+    for (const path of sneaky) world.db.files[path] = new TextEncoder().encode("not for the key");
+    for (const path of sneaky) {
+      expect(businessFilePath(CO, path), path).toBeNull();
+      const res = await asKey(`/api/off-site/files/download?path=${encodeURIComponent(path)}`);
+      expect(res.status, path).toBe(404);
+    }
+    // The once-encoded form too, as Hono decodes the query only once.
+    expect((await asKey(`/api/off-site/files/download?path=${CO}/%252e%252e/%252e%252e/backups/x.dump`)).status).toBe(404);
+    expect(world.db.rpcs.filter((r) => r.fn === "backup_file_object")).toEqual([]);
+  });
+
+  it("only downloads a name that's really one of the business's stored files", async () => {
+    await withBackupKey();
+    world.db.rpc.backup_file_object = () => [];
+    expect((await asKey(`/api/off-site/files/download?path=${encodeURIComponent(`${CO}/visits/v1/a.jpg`)}`)).status).toBe(404);
+    expect(world.db.rpcs.filter((r) => r.fn === "backup_file_object").map((r) => r.args)).toEqual([{ p_company: CO, p_name: `${CO}/visits/v1/a.jpg` }]);
   });
 
   it("for its own business only, whatever business the request names", async () => {

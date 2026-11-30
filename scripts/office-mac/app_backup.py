@@ -70,6 +70,15 @@ class AppError(RuntimeError):
         self.code = code
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follows a redirect: Python would send the key along to wherever it pointed."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AppError(f"the app answered {code}, sending us somewhere else ({newurl}); nothing was copied from there", code)
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 class App:
     def __init__(self, url: str, key: str):
         self.base = url.rstrip("/") + "/api/off-site"
@@ -80,7 +89,7 @@ class App:
             "Authorization": f"Bearer {self._key}", "Accept": "application/json, application/octet-stream",
             "User-Agent": USER_AGENT})
         try:
-            return urllib.request.urlopen(req, timeout=timeout)
+            return _opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             try:
                 message = json.load(e).get("error", "")
@@ -258,6 +267,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-files", action="store_true", help="only the database backup")
     ap.add_argument("--max-minutes", type=float, default=45, help="stop copying files after this long; the rest come next time")
     ap.add_argument("--url", default=APP_URL, help=f"the app's address (default {APP_URL})")
+    ap.add_argument("--no-notify", action="store_true", help="no Mac notification on a problem (run_backup.py pops its own)")
     args = ap.parse_args(argv)
     started = time.time()
 
@@ -296,7 +306,8 @@ def main(argv=None) -> int:
     if problems:
         result["status"] = "error" if result["backup"] is None else "partial"
         result["problems"] = problems
-        notify(f"App backup: {problems[0][:120]}")
+        if not args.no_notify:
+            notify(f"App backup: {problems[0][:120]}")
     log.info("app_backup: %s", json.dumps({k: v for k, v in result.items() if k != "files"} | {"files": {k: v for k, v in (result.get("files") or {}).items() if k != "problems"}}))
     return done(result, 0 if not problems else 1)
 

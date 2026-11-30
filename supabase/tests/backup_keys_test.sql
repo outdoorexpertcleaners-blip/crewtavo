@@ -1,6 +1,7 @@
 -- Database tests for the nightly backup key (202612010002001_backup_keys.sql): backup_file_list
 -- lists only the business's own folder of the files bucket, in path order a page at a time, with
--- each file's size and MD5, and only the server may call it; the owner sees their key's hint but
+-- each file's size and MD5, backup_file_object finds only one of those by its exact name, and only
+-- the server may call either; the owner sees their key's hint but
 -- never its hash. Every name here is made up.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
@@ -45,6 +46,11 @@ select tbk.check((select etag is null and bytes = 4096 from public.backup_file_l
 select tbk.check((select count(*) from public.backup_file_list(:'co', :'co' || '/plans/c.pdf', 1)) = 1
   and (select name from public.backup_file_list(:'co', :'co' || '/plans/c.pdf', 1)) = :'co' || '/visits/a.jpg', 'a page at a time, after a path');
 select tbk.check((select count(*) from public.backup_file_list(:'co', :'co' || '/visits/b.jpg')) = 0, 'and nothing after the last');
+select tbk.check((select bytes from public.backup_file_object(:'co', :'co' || '/visits/a.jpg')) = 1024, 'finds one of the business''s files by its exact name, with its size');
+select tbk.check((select count(*) from public.backup_file_object(:'co', :'co' || '/visits/nothing.jpg')) = 0, 'and nothing for a name that isn''t there');
+select tbk.check((select count(*) from public.backup_file_object(:'co', 'b6000000-0000-0000-0000-0000000000ff/visits/someone-else.jpg')) = 0, 'nor for another business''s file');
+select tbk.check((select count(*) from public.backup_file_object(:'co', :'co' || '/part-0001')) = 0, 'nor for one in another bucket');
+select tbk.check((select count(*) from public.backup_file_object(:'co', :'co' || '/%2e%2e/b6000000-0000-0000-0000-0000000000ff/visits/someone-else.jpg')) = 0, 'nor for a path that climbs out of its folder');
 reset role;
 
 begin;
@@ -54,6 +60,7 @@ select tbk.expect_error(format('select * from public.backup_file_list(%L)', :'co
 commit;
 set role anon;
 select tbk.expect_error(format('select * from public.backup_file_list(%L)', :'co'), 'nor can a visitor');
+select tbk.expect_error(format('select * from public.backup_file_object(%L, %L)', :'co', :'co' || '/visits/a.jpg'), 'nor look up a file');
 reset role;
 
 -- The key: the owner sees its hint, never its hash.

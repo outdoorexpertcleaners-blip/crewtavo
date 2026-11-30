@@ -47,3 +47,23 @@ $$;
 comment on function public.backup_file_list(uuid, text, integer) is 'A business''s stored files after a path, in path order, for the nightly off-site copy (routes/backupKey.ts). The server''s alone.';
 revoke execute on function public.backup_file_list(uuid, text, integer) from public, anon, authenticated;
 grant execute on function public.backup_file_list(uuid, text, integer) to service_role;
+
+-- backup_file_object: one of the business's stored files by its exact name, or nothing. The key's
+-- download (routes/backupKey.ts) asks this first and fetches only a name that is really there, in
+-- the business's own folder of "files", so no spelling of a path (an encoded "..", say, that a URL
+-- would fold away) can reach another business's files or another bucket. The server's alone.
+create function public.backup_file_object(p_company uuid, p_name text)
+returns table (name text, bytes bigint)
+language sql stable security definer set search_path = '' as $$
+  select o.name, private.storage_object_bytes(o.metadata)
+    from storage.objects o
+   where o.bucket_id = 'files'
+     and o.name = p_name
+     and o.name collate "C" >= p_company::text || '/' and o.name collate "C" < p_company::text || '0'
+     and (to_jsonb(o) ->> 'archived_at') is null
+     and coalesce((to_jsonb(o) ->> 'is_delete_marker')::boolean, false) = false
+   limit 1
+$$;
+comment on function public.backup_file_object(uuid, text) is 'One of a business''s stored files by its exact name, for the nightly off-site copy''s download (routes/backupKey.ts). The server''s alone.';
+revoke execute on function public.backup_file_object(uuid, text) from public, anon, authenticated;
+grant execute on function public.backup_file_object(uuid, text) to service_role;
