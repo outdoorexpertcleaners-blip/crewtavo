@@ -20,6 +20,7 @@ import { automations } from "./routes/automations";
 import { autopay } from "./routes/autopay";
 import { backups } from "./routes/backups";
 import { calendar } from "./routes/calendar";
+import { cfGhlImport } from "./routes/cfGhlImport";
 import { chat } from "./routes/chat";
 import { documentPdfRoutes } from "./routes/documentPdf";
 import { drive } from "./routes/drive";
@@ -80,6 +81,9 @@ const CALENDAR_FILE = /^\/api\/calendars\/(file|[0-9a-f-]{36}\/file)$/i;
 const DOCUMENT_PDF = /^\/api\/public\/documents\/[^/]+$/;
 // A receipt to read is sent with it (up to 8 MB, as base64: routes/receipts.ts): it isn't stored until the expense is saved.
 const RECEIPT_READ = /^\/api\/receipts\/read$/;
+// The night's Customer Factor + GoHighLevel backup files (routes/cfGhlImport.ts): about 5 MB together now.
+const CF_GHL_IMPORT = /^\/api\/import\/cf-ghl$/;
+const importFiles = bodyLimit({ maxSize: 40 * 1024 * 1024, onError: tooLarge });
 const formPost = bodyLimit({ maxSize: 32 * 1024 * 1024, onError: (c) => formTooLarge(c) });
 const FORM_ADDRESS = /^\/f\/[a-z0-9]{8,32}$/;
 // A setup file (routes/setupFile.ts) carries the business's pictures inside it: only owners and admins send one.
@@ -90,6 +94,7 @@ const setupFileBody = bodyLimit({
 });
 app.use(async (c, next) => {
   if (c.req.method !== "POST") return smallBody(c, next);
+  if (CF_GHL_IMPORT.test(c.req.path)) return importFiles(c, next);
   if (CALENDAR_FILE.test(c.req.path) || DOCUMENT_PDF.test(c.req.path) || RECEIPT_READ.test(c.req.path)) return calendarFile(c, next);
   if (SETUP_FILE.test(c.req.path)) return setupFileBody(c, next);
   if (!FORM_ADDRESS.test(c.req.path)) return smallBody(c, next);
@@ -151,6 +156,7 @@ app.route("/api", websiteForms);
 app.route("/api", drive);
 app.route("/api", storage);
 app.route("/api", backups);
+app.route("/api", cfGhlImport);
 app.route("/", addressWellKnown);
 app.route("/", mcp);
 // Website analytics: the script for the business's website, and its page views (routes/analytics.ts).

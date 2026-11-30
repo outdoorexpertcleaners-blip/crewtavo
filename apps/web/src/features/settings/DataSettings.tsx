@@ -1,9 +1,10 @@
 /**
  * Settings → Your data: the nightly database backups (BackupsCard), everything the business keeps here
  * as one .zip of spreadsheets, to keep or to take to another
- * app (exportData.ts), and the open work brought over from Jobber (ImportJobberDialog), all for owners
- * only; and the setup file (SetupFileCard), which holds no client or secret, for owners and the admins
- * who change the settings too.
+ * app (exportData.ts), the open work brought over from Jobber (ImportJobberDialog), and the nightly
+ * Customer Factor + GoHighLevel mirror with its import key (CfGhlImportCard), all for owners only; and
+ * the setup file (SetupFileCard), which holds no client or secret, for owners and the admins who change
+ * the settings too.
  */
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -13,6 +14,7 @@ import { errorMessage } from "@/lib/errors";
 import { useSession } from "@/lib/session";
 import { startTask } from "@/lib/tasks";
 import { BackupsCard } from "./BackupsCard";
+import { CfGhlImportCard, ImportKeyCard } from "./CfGhlImportCard";
 import { exportEverything } from "./exportData";
 import { ImportJobberDialog } from "./ImportJobberDialog";
 import { SetupFileCard } from "./SetupFileCard";
@@ -47,6 +49,8 @@ export function DataSettings() {
   return (
     <div className="stack">
       <SetupFileCard />
+      <CfGhlImportCard />
+      <ImportKeyCard />
       <div className="card card-pad stack-sm" style={{ gap: 12 }}>
         <div className="stack-sm" style={{ gap: 2 }}>
           <strong>Coming from Jobber?</strong>
