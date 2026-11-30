@@ -1,7 +1,9 @@
 /**
  * Settings → Your data: the nightly database backups (BackupsCard), everything the business keeps here
  * as one .zip of spreadsheets, to keep or to take to another
- * app (exportData.ts), and the open work brought over from Jobber (ImportJobberDialog). Owners only.
+ * app (exportData.ts), and the open work brought over from Jobber (ImportJobberDialog), all for owners
+ * only; and the setup file (SetupFileCard), which holds no client or secret, for owners and the admins
+ * who change the settings too.
  */
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -13,6 +15,7 @@ import { startTask } from "@/lib/tasks";
 import { BackupsCard } from "./BackupsCard";
 import { exportEverything } from "./exportData";
 import { ImportJobberDialog } from "./ImportJobberDialog";
+import { SetupFileCard } from "./SetupFileCard";
 
 export function DataSettings() {
   const session = useSession();
@@ -38,8 +41,12 @@ export function DataSettings() {
     onSettled: () => setStep(null),
   });
 
+  // An admin comes here for the setup file alone.
+  if (session.role !== "owner") return <div className="stack"><SetupFileCard /></div>;
+
   return (
     <div className="stack">
+      <SetupFileCard />
       <div className="card card-pad stack-sm" style={{ gap: 12 }}>
         <div className="stack-sm" style={{ gap: 2 }}>
           <strong>Coming from Jobber?</strong>

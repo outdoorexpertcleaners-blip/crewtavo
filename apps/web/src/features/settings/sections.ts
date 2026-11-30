@@ -28,6 +28,8 @@ export function settingsGroups(session: Session): Array<{ title: string; items: 
   const sellsPackages = canSell && can(session, "sales");
   const managesEmail = isAdmin && (can(session, "apps") || can(session, "settings"));
   const connectsApps = isAdmin && can(session, "apps");
+  // The setup file (Settings → Your data): owners and admins who change the settings, as the API asks.
+  const managesSetup = isAdmin && can(session, "settings");
   const profile: SettingsItem = { tab: "profile", label: msg("Profile"), icon: "user", keywords: "my account name photo picture avatar password phone notifications theme dark mode appearance language idioma español spanish spare keys recovery calendar feed directions maps app measure map default imagery" };
   // A sub's settings are their own profile and notifications, and so are field crew's.
   if (profileOnly(session)) return [{ title: msg("You"), items: [profile] }];
@@ -52,7 +54,9 @@ export function settingsGroups(session: Session): Array<{ title: string; items: 
         isAdmin && { tab: "proposal", label: "Proposal", icon: "file", keywords: "big proposal customer factor introduction insurance certificate photos before after testimonials agreement in closing accept decline preferred dates brand lights washing" },
         managesSettings && { tab: "custom-fields", label: "Custom fields", icon: "table", keywords: "custom fields extra fields your own fields gate code permit number unit model clients properties jobs quotes invoices" },
         isAdmin && { tab: "maps", label: "Maps", icon: "map", keywords: "imagery satellite aerial google esri measure key api cloud default map" },
-        session.role === "owner" && { tab: "data", label: "Your data", icon: "download", keywords: "export download backup all data everything spreadsheet spreadsheets csv excel google sheets zip copy move switch leave another app crm jobber housecall pro" },
+        // The download of everything and the backups are the owner's alone; admins who change the
+        // settings see only the setup file there (SetupFileCard.tsx), which holds no client or secret.
+        (session.role === "owner" || managesSetup) && { tab: "data", label: "Your data", icon: "download", keywords: "export download backup all data everything spreadsheet spreadsheets csv excel google sheets zip copy move switch leave another app crm jobber housecall pro setup file copy setup test site live site import settings" },
       ],
     },
     {

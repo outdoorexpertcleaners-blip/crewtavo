@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
+import { SETUP_FILE_MAX_BYTES } from "@crewtavo/core/setupFile";
 import { secureHeaders } from "hono/secure-headers";
 import type { AppEnv } from "./env";
 import { bearerToken } from "./lib/auth";
@@ -34,6 +35,7 @@ import { quo } from "./routes/quo";
 import { sending } from "./routes/sending";
 import { square } from "./routes/square";
 import { sequences } from "./routes/sequences";
+import { setupFile } from "./routes/setupFile";
 import { packages } from "./routes/packages";
 import { pay } from "./routes/pay";
 import { paving } from "./routes/paving";
@@ -80,9 +82,16 @@ const DOCUMENT_PDF = /^\/api\/public\/documents\/[^/]+$/;
 const RECEIPT_READ = /^\/api\/receipts\/read$/;
 const formPost = bodyLimit({ maxSize: 32 * 1024 * 1024, onError: (c) => formTooLarge(c) });
 const FORM_ADDRESS = /^\/f\/[a-z0-9]{8,32}$/;
+// A setup file (routes/setupFile.ts) carries the business's pictures inside it: only owners and admins send one.
+const SETUP_FILE = /^\/api\/setup-file\/(preview|apply)$/;
+const setupFileBody = bodyLimit({
+  maxSize: SETUP_FILE_MAX_BYTES,
+  onError: (c) => c.json({ error: `That setup file is too large. A setup file can be up to ${Math.round(SETUP_FILE_MAX_BYTES / 1024 / 1024)} MB.` }, 413),
+});
 app.use(async (c, next) => {
   if (c.req.method !== "POST") return smallBody(c, next);
   if (CALENDAR_FILE.test(c.req.path) || DOCUMENT_PDF.test(c.req.path) || RECEIPT_READ.test(c.req.path)) return calendarFile(c, next);
+  if (SETUP_FILE.test(c.req.path)) return setupFileBody(c, next);
   if (!FORM_ADDRESS.test(c.req.path)) return smallBody(c, next);
   // A form's post is the biggest anyone can send without signing in, so the visitor's limit comes
   // before any of it is read: by the size limit here, or by the form's own route.
@@ -117,6 +126,7 @@ app.route("/api", quo);
 app.route("/api", sending);
 app.route("/api", square);
 app.route("/api", sequences);
+app.route("/api", setupFile);
 app.route("/api", pay);
 app.route("/api", jobPay);
 app.route("/api", paving);
