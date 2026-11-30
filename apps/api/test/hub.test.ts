@@ -116,6 +116,19 @@ vi.mock("../src/lib/supabase", () => {
         is: (column: string, value: unknown) => (filters.push((row) => (row[column] ?? null) === value), builder),
         not: (column: string, op: string, value: unknown) => (filters.push((row) => (op === "is" ? (row[column] ?? null) !== value : true)), builder),
         in: (column: string, values: unknown[]) => (filters.push((row) => values.includes(row[column])), builder),
+        // PostgREST's "either of these": the shapes the Hub uses, "col.is.null" and `col.not.like."pre*"`.
+        or: (expression: string) => {
+          const tests = expression.split(",").map((part) => {
+            const [column, ...rest] = part.split(".");
+            const op = rest.join(".");
+            if (op === "is.null") return (row: Row) => (row[column!] ?? null) === null;
+            const like = /^not\.like\."?([^"*]*)\*"?$/.exec(op);
+            if (like) return (row: Row) => typeof row[column!] === "string" && !(row[column!] as string).startsWith(like[1]!);
+            throw new Error(`The test's or() doesn't understand ${part}`);
+          });
+          filters.push((row) => tests.some((keep) => keep(row)));
+          return builder;
+        },
         insert: (list: Row | Row[]) => {
           state.tables[table] = [...(state.tables[table] ?? []), ...[list].flat().map((row) => ({ id: crypto.randomUUID(), ...row }))];
           return Promise.resolve({ data: null, error: null });
@@ -378,6 +391,44 @@ describe("a price range in the Client Hub", () => {
     expect(ranged).toMatchObject({ total: null, range: { low: 18300, high: 21050, accepted_at: null } });
     expect(body.quotes.find((q: { id: string }) => q.id === "q-exact")).toMatchObject({ total: 950, range: null });
     expect(JSON.stringify(body)).not.toContain("18304");
+  });
+});
+
+describe("a quote brought in from Customer Factor, in the Client Hub", () => {
+  // CF's history at old prices (202612010001001_cf_ghl_import.sql): approving one would make a deposit invoice and ask for payment.
+  const imported = () => roofer({ source_id: "cf:est:C424:2026-11-02", exact_sent_at: "2026-10-24T15:00:00Z" });
+
+  it("isn't on the client's home page, while the app's own quotes are", async () => {
+    imported();
+    state.tables.quotes!.push({ ...state.tables.quotes![0], id: "q-app", number: 1043, source_id: null, range_low: null, range_high: null, total: 950 });
+    const body = await (await hub({ t: "client", id: CLIENT })).json();
+    expect(body.quotes.map((q: { id: string }) => q.id)).toEqual(["q-app"]);
+  });
+
+  it("doesn't open from a client's link, and can't be approved, declined, sent back or given dates or a code", async () => {
+    imported();
+    expect((await hub({ t: "quote", id: QUOTE })).status).toBe(404);
+    state.rpcs.approve_hub_quote = () => ({ data: true, error: null });
+    for (const [path, body] of [
+      ["/approve", { name: "Dana Whitfield", signature: PNG }],
+      ["/decline", { reason: "Too much" }],
+      ["/request-changes", { message: "Cheaper please" }],
+      ["/preferred-dates", { dates: ["Monday"], no_preference: false, notes: "" }],
+      ["/accept-range", {}],
+      ["/promo", { code: "SPRING" }],
+    ] as const) {
+      expect((await hub({ t: "quote", id: QUOTE }, path, body)).status, path).toBe(404);
+    }
+    expect(state.calls.some((c) => ["approve_hub_quote", "hub_deposit_invoice", "accept_hub_range", "apply_promo_code"].includes(c.name))).toBe(false);
+    expect(state.tables.quotes![0]!.status).toBe("sent");
+    expect(state.tables.messages ?? []).toHaveLength(0);
+  });
+
+  it("still shows in the office's preview", async () => {
+    imported();
+    const res = await hub({ t: "quote", id: QUOTE, pv: 1 });
+    expect(res.status).toBe(200);
+    expect((await res.json()).quote.total).toBe(18304);
   });
 });
 

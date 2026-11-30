@@ -34,8 +34,12 @@ const FILES = {
   "cf-customers.csv": `${CUSTOMERS}\r\n424,Ada Example,,,Ada,Example,10 Test Way,,Milton,GA,30004,,,404-555-0101,,,,ada@example.com,,Google,03/14/23,n/a,,,X,X\r\n`,
   "cf-prospects.csv": "Id,Prospect Name,Company Name,Salutation,First Name,Last Name,Street Address,Address 2,City,State,Zip Code,Home Phone,Work Phone,Cell Phone,Fax,Email,Marketing Method,Date Prospect Added,Estimate Information,Status\r\n"
     + "424,Dee Prospect,,,Dee,,20 Sample Rd,,Alpharetta,GA,30005,,,404-555-0105,,,,09/22/26,09/22/26 House Washing 700.00,Pending Sent Only\r\n",
+  // No history and no GHL contacts tonight, but the files came.
+  "cf-customers-jobs-estimates.csv": "Id,Customer Name,Address,Job Date,Job Type,Job Details,Price,Invoice Number,Estimate Information,Status\r\n",
+  "ghl-contacts.json": "[]",
   "SUMMARY.txt": "Business backup",
 };
+const FILE_NAMES = ["cf-customers.csv", "cf-prospects.csv", "cf-customers-jobs-estimates.csv", "ghl-contacts.json"];
 
 /** What import_cf_ghl was asked, acted out: each row comes back new, with an id. */
 const imported: Array<{ kind: string; rows: Row[] }> = [];
@@ -121,7 +125,7 @@ describe("a dry run", () => {
     const before = JSON.stringify(world.db.tables);
     const res = await post({ files: FILES, dry_run: true }, `Bearer ${KEY}`);
     const body = await res.json();
-    expect(body).toMatchObject({ dry_run: true, files: ["cf-customers.csv", "cf-prospects.csv"], ignored: ["SUMMARY.txt"], clients: { new: 2, updated: 0, linked: 0 }, quotes: { new: 1, updated: 0 } });
+    expect(body).toMatchObject({ dry_run: true, files: FILE_NAMES, missing: [], ignored: ["SUMMARY.txt"], clients: { new: 2, updated: 0, linked: 0 }, quotes: { new: 1, updated: 0 } });
     expect(imported).toEqual([]);
     expect(JSON.stringify(world.db.tables)).toBe(before);
     expect(world.db.rpcs.map((r) => r.fn)).not.toContain("import_cf_ghl");
@@ -133,6 +137,12 @@ describe("a dry run", () => {
     const res = await app.request("/api/import/cf-ghl?dry_run=true", { method: "POST", headers: { Authorization: "Bearer token", "X-Company-Id": CO }, body: form }, env);
     expect(await res.json()).toMatchObject({ dry_run: true, files: ["cf-customers.csv"], clients: { new: 1 } });
     expect(imported).toEqual([]);
+  });
+
+  it("looks at a part of a night's files, and says which are missing", async () => {
+    const res = await post({ files: { "cf-customers.csv": FILES["cf-customers.csv"] }, dry_run: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).missing).toEqual(["cf-customers-jobs-estimates.csv", "cf-prospects.csv", "ghl-contacts.json"]);
   });
 
   it("says so when none of the files is a backup file", async () => {
@@ -163,6 +173,40 @@ describe("an import", () => {
     expect(body.problems).toContain("cf:C424: something");
     // Ada's client didn't come in, so neither do quotes for her; Dee's did.
     expect(imported.find((i) => i.kind === "quotes")!.rows).toHaveLength(1);
+  });
+
+  it("brings nothing in from a night when one of the backups failed", async () => {
+    await withKey();
+    for (const gone of FILE_NAMES) {
+      const files: Record<string, string> = { ...FILES };
+      delete files[gone];
+      const res = await post({ files }, `Bearer ${KEY}`);
+      expect(res.status, gone).toBe(422);
+      expect((await res.json()).error).toContain(gone);
+    }
+    // Came, but empty (a signed-out CF saves a blank file) is missing too.
+    expect((await post({ files: { ...FILES, "cf-prospects.csv": "  \r\n" } }, `Bearer ${KEY}`)).status).toBe(422);
+    expect(imported).toEqual([]);
+  });
+
+  it("closes no lead when GHL's deals came without its contacts", async () => {
+    const deals = JSON.stringify([{ id: "opp1", contactId: "ghl1", pipelineId: "Z0btjmoPFIpKK50u0LdK", pipelineStageId: "83ffaae9-d5c3-4177-8e14-ea6d68530610", status: "open" }]);
+    const res = await post({ files: { ...FILES, "ghl-opportunities.json": deals } });
+    expect(res.status).toBe(200);
+    // With no contacts, no deal has a person: every open lead would look closed.
+    expect(imported.some((i) => i.kind === "close_requests")).toBe(false);
+  });
+
+  it("names every lead still open in one call, however many", async () => {
+    const contacts = Array.from({ length: 450 }, (_, i) => ({ id: `ghl${i}`, firstName: "Lead", lastName: `Number ${i}` }));
+    const deals = contacts.map((c, i) => ({ id: `opp${i}`, contactId: c.id, pipelineId: "Z0btjmoPFIpKK50u0LdK", pipelineStageId: "83ffaae9-d5c3-4177-8e14-ea6d68530610", status: "open" }));
+    const res = await post({ files: { ...FILES, "ghl-contacts.json": JSON.stringify(contacts), "ghl-opportunities.json": JSON.stringify(deals) } });
+    expect(res.status).toBe(200);
+    const close = imported.filter((i) => i.kind === "close_requests");
+    expect(close).toHaveLength(1);
+    expect(close[0]!.rows).toHaveLength(450);
+    // The leads themselves came in batches.
+    expect(imported.filter((i) => i.kind === "requests").map((i) => i.rows.length)).toEqual([400, 50]);
   });
 });
 

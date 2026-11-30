@@ -49,7 +49,8 @@
  *     request in that stage; one open in Quote Sent marks that person's latest open quote of the brand
  *     as in Quote Sent. Won, lost and abandoned deals are history CF already has.
  *   - GHL contacts tagged delete-me or test contact are left out; one that texted STOP or is on Do
- *     Not Disturb comes in opted out of texts.
+ *     Not Disturb comes in opted out of texts, and one unsubscribed from email (Do Not Disturb for
+ *     everything or for email, or an unsubscribe tag) opted out of marketing email.
  *
  * Matching a client already in the app: by its source ID (what an earlier import made it from),
  * then its CF ID, then its GHL contact ID, then its phone (last 10 digits, when only one client
@@ -95,6 +96,8 @@ const SKIP_TAGS = ["delete-me", "test contact"];
 const WORKFLOW_TAG = /^efu-|^in quote followup$/i;
 /** A tag saying the person texted STOP. */
 const UNSUBSCRIBED_TAG = /unsubscribe/i;
+/** An unsubscribe tag that says it was from texts ('unsubscribed on sms - replied "stop"'): email stays on. */
+const TEXTS_ONLY_TAG = /\bsms\b|\btexts?\b/i;
 
 // ---------------------------------------------------------------------------------------------
 // Cells
@@ -229,6 +232,18 @@ export const CF_GHL_FILES = [
 ] as const satisfies ReadonlyArray<keyof CfGhlFiles>;
 export type CfGhlFileName = (typeof CF_GHL_FILES)[number];
 
+/**
+ * The files a real import needs, every night: with one of them missing (CF signed out, GHL down)
+ * people would look gone or come in from the wrong side (a GHL contact in place of its CF record), so
+ * the import waits for a night they all come. A dry run looks at whatever is there.
+ */
+export const CF_GHL_REQUIRED_FILES = ["cf-customers.csv", "cf-customers-jobs-estimates.csv", "cf-prospects.csv", "ghl-contacts.json"] as const satisfies readonly CfGhlFileName[];
+
+/** Which of the needed files didn't come, or came empty. */
+export function missingCfGhlFiles(files: CfGhlFiles): CfGhlFileName[] {
+  return CF_GHL_REQUIRED_FILES.filter((name) => !files[name]?.trim());
+}
+
 /** A client already in the app, as much as matching needs. */
 export interface CfGhlExistingClient {
   id: string;
@@ -257,6 +272,8 @@ export interface PlanClient {
   status: "active" | "lead" | "archived";
   tags: string[];
   sms_opt_out: boolean;
+  /** Unsubscribed from email in GHL: no marketing email here (never turned back on). */
+  email_opt_out: boolean;
   created_on: string | null;
   custom: { cf_id: string | null; ghl_contact_id: string | null; cf_date_added: string | null };
   property: PlanAddress | null;
@@ -523,6 +540,7 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
       status: p.archived ? "archived" : p.kind === "C" ? "active" : "lead",
       tags: [],
       sms_opt_out: false,
+      email_opt_out: false,
       created_on: added,
       custom: { cf_id: p.cfId, ghl_contact_id: null, cf_date_added: added },
       property: tidy(r.street) && !/^\d+$/.test(tidy(r.street))
@@ -544,6 +562,9 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
       continue;
     }
     const optOut = Boolean(g.dnd) || Object.values(g.dndSettings ?? {}).some((s) => s?.status === "active" || s?.status === "permanent") || tags.some((t) => UNSUBSCRIBED_TAG.test(t));
+    // Email: on Do Not Disturb for everything or for email, or tagged unsubscribed (not just from texts).
+    const emailOptOut = Boolean(g.dnd) || tags.some((t) => UNSUBSCRIBED_TAG.test(t) && !TEXTS_ONLY_TAG.test(t)) ||
+      Object.entries(g.dndSettings ?? {}).some(([channel, s]) => channel.toLowerCase() === "email" && (s?.status === "active" || s?.status === "permanent"));
     const kept = tags.filter((t) => !WORKFLOW_TAG.test(t) && !UNSUBSCRIBED_TAG.test(t));
     const phone = cfPhone(g.phone);
     const email = emailOf(g.email);
@@ -565,6 +586,7 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
       linked.custom.ghl_contact_id ??= g.id;
       linked.tags = [...new Set([...linked.tags, ...kept])];
       linked.sms_opt_out ||= optOut;
+      linked.email_opt_out ||= emailOptOut;
       // CF is the master list: its phone and email stand, GHL's aren't added to them.
       linked.lead_source ??= tidy(g.source) || null;
       contactClient.set(g.id, linked.source_id);
@@ -583,6 +605,7 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
       status: "lead",
       tags: [...new Set(kept)],
       sms_opt_out: optOut,
+      email_opt_out: emailOptOut,
       created_on: added,
       custom: { cf_id: null, ghl_contact_id: g.id, cf_date_added: null },
       property: tidy(g.address) ? { line1: tidy(g.address).slice(0, 200), line2: null, city: tidy(g.city) || null, region: tidy(g.state) || null, postal_code: tidy(g.postalCode) || null } : null,
@@ -591,6 +614,20 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
   }
 
   matchExisting([...clients.values()], options.existing ?? []);
+
+  // A CF record brought in before that isn't in CF's files any more (merged or deleted there, or a
+  // prospect who became a customer and couldn't be told by phone or GHL ID): left as it is, and said,
+  // so a duplicate can be merged by hand. Only when all of CF's people came, so a missing file isn't
+  // taken for missing people.
+  if (files["cf-customers.csv"] && files["cf-prospects.csv"]) {
+    const kept = new Set([...clients.values()].flatMap((c) => (c.id ? [c.id] : [])));
+    for (const c of options.existing ?? []) {
+      const source = typeof c.custom_fields?.source_id === "string" ? c.custom_fields.source_id : "";
+      if (source.startsWith("cf:") && !kept.has(c.id) && !clients.has(source)) {
+        problems.push(`${source.slice(3)} isn't in Customer Factor's files any more (merged, deleted, or now a customer under another ID?); it was left as it is`);
+      }
+    }
+  }
 
   // ---- Quotes --------------------------------------------------------------------------------
   const quoteGroups = new Map<string, typeof estimateLines>();
@@ -691,7 +728,8 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     quotes,
     jobs,
     requests,
-    has_deals: Boolean(files["ghl-opportunities.json"]) && deals.length > 0,
+    // Without the contacts no deal has a person, so none would be "still open": closing leads then would close them all.
+    has_deals: Boolean(files["ghl-opportunities.json"]) && deals.length > 0 && contacts.length > 0,
     left_out: leftOut,
     mixed_status_quotes: mixedStatuses,
     problems,

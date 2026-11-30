@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  cfDate, cfEstimateLine, cfEstimateStatus, cfGhlFileName, cfMoney, cfPhone, parseCfCsv, planCfGhlImport, priceListName, summarizeCfGhlPlan,
+  cfDate, cfEstimateLine, cfEstimateStatus, cfGhlFileName, cfMoney, cfPhone, missingCfGhlFiles, parseCfCsv, planCfGhlImport, priceListName, summarizeCfGhlPlan,
   type CfGhlExistingClient, type CfGhlFiles,
 } from "../src/cfGhlImport";
 
@@ -214,6 +214,26 @@ describe("clients", () => {
     expect(client(p, "cf:P424").tags).toEqual([]);
   });
 
+  it("comes in opted out of marketing email when the person unsubscribed by tag, or is on Do Not Disturb for everything or for email", () => {
+    const f = files();
+    const mine = JSON.parse(f["ghl-contacts.json"]!) as Array<Record<string, unknown>>;
+    mine.push(
+      { id: "ghlMailOff", firstName: "Mo", lastName: "Mailoff", phone: "+14045550110", dnd: false, dndSettings: { Email: { status: "active" } }, tags: [] },
+      { id: "ghlAllOff", firstName: "Al", lastName: "Alloff", phone: "+14045550111", dnd: true, dndSettings: {}, tags: [] },
+      { id: "ghlTagOff", firstName: "Ty", lastName: "Tagoff", phone: "+14045550112", dnd: false, dndSettings: {}, tags: ["Unsubscribed"] },
+    );
+    f["ghl-contacts.json"] = JSON.stringify(mine);
+    const p = plan([], f);
+    // Dee's tag says she unsubscribed from texts: email stays on. A plain "Unsubscribed" is both.
+    expect(client(p, "cf:P424")).toMatchObject({ sms_opt_out: true, email_opt_out: false });
+    expect(client(p, "ghl:ghlTagOff")).toMatchObject({ sms_opt_out: true, email_opt_out: true });
+    // Eve: Do Not Disturb for texts only, so email stays on.
+    expect(client(p, "cf:P430")).toMatchObject({ sms_opt_out: true, email_opt_out: false });
+    expect(client(p, "ghl:ghlMailOff").email_opt_out).toBe(true);
+    expect(client(p, "ghl:ghlAllOff")).toMatchObject({ sms_opt_out: true, email_opt_out: true });
+    expect(client(p, "cf:C424").email_opt_out).toBe(false);
+  });
+
   it("makes a GHL contact who isn't in CF a lead, and leaves out tests and those marked delete-me", () => {
     const p = plan();
     const fay = client(p, "ghl:ghlFay");
@@ -353,6 +373,42 @@ describe("GHL deals", () => {
     const p = plan([], f);
     expect(p.requests).toEqual([]);
     expect(p.left_out.deals_with_a_quote).toBe(1);
+  });
+
+  it("closes no lead when the deals came without the contacts: none of them would have a person", () => {
+    const f = files();
+    delete f["ghl-contacts.json"];
+    const p = plan([], f);
+    expect(p.requests).toEqual([]);
+    expect(p.has_deals).toBe(false);
+    f["ghl-contacts.json"] = "[]";
+    expect(plan([], f).has_deals).toBe(false);
+  });
+});
+
+describe("a night's files", () => {
+  it("needs CF's customers, their history and prospects, and GHL's contacts, each with something in it", () => {
+    expect(missingCfGhlFiles(files())).toEqual([]);
+    const f = files();
+    delete f["cf-prospects.csv"];
+    f["ghl-contacts.json"] = " \n";
+    delete f["ghl-opportunities.json"];
+    expect(missingCfGhlFiles(f)).toEqual(["cf-prospects.csv", "ghl-contacts.json"]);
+  });
+
+  it("says when a CF record brought in before isn't in CF's files any more, and leaves it be", () => {
+    const p = plan([
+      { id: "app-gone", phone: null, email: null, custom_fields: { source_id: "cf:P777", cf_id: "P777" } },
+      { id: "app-ada", phone: null, email: null, custom_fields: { source_id: "cf:C424", cf_id: "C424" } },
+    ]);
+    expect(p.problems.filter((x) => x.includes("isn't in Customer Factor's files any more"))).toEqual([
+      "P777 isn't in Customer Factor's files any more (merged, deleted, or now a customer under another ID?); it was left as it is",
+    ]);
+    expect(p.clients.some((c) => c.id === "app-gone")).toBe(false);
+    // Without the prospects file, a prospect can't be told missing.
+    const f = files();
+    delete f["cf-prospects.csv"];
+    expect(plan([{ id: "app-dee", phone: null, email: null, custom_fields: { source_id: "cf:P424" } }], f).problems.join()).not.toContain("any more");
   });
 });
 

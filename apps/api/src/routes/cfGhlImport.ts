@@ -16,7 +16,7 @@
  * for its own business. Only its SHA-256 hash is kept. Managing the key is the owner's.
  */
 import { ADMINS } from "@crewtavo/core";
-import { cfGhlFileName, planCfGhlImport, summarizeCfGhlPlan, type CfGhlExistingClient, type CfGhlFiles, type CfGhlPlan } from "@crewtavo/core/cfGhlImport";
+import { cfGhlFileName, missingCfGhlFiles, planCfGhlImport, summarizeCfGhlPlan, type CfGhlExistingClient, type CfGhlFiles, type CfGhlPlan } from "@crewtavo/core/cfGhlImport";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv, Env } from "../env";
@@ -194,10 +194,16 @@ cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
     throw new HttpError(429, "That's a lot of imports this hour. Wait a while and try again.");
   }
   const { files, dryRun, ignored } = await readFiles(c);
+  // A night when CF or GHL's backup failed brings only some of the files: brought in, GHL's contacts
+  // would stand in for CF's records and every open lead would look closed. So it waits for a full set.
+  const missing = missingCfGhlFiles(files);
+  if (!dryRun && missing.length) {
+    throw new HttpError(422, `Nothing was brought in: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing or empty. A night's backup needs all of them.`);
+  }
   const started = Date.now();
   const { plan, known } = await planFor(c.env, companyId, files);
   const summary = summarizeCfGhlPlan(plan, known);
-  const base = { files: Object.keys(files), ignored, left_out: summary.left_out, mixed_status_quotes: summary.mixed_status_quotes };
+  const base = { files: Object.keys(files), missing, ignored, left_out: summary.left_out, mixed_status_quotes: summary.mixed_status_quotes };
   if (dryRun) {
     return c.json({ dry_run: true, ...base, clients: summary.clients, quotes: summary.quotes, jobs: summary.jobs, requests: summary.requests, problems: summary.problems });
   }

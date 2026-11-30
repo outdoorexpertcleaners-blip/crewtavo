@@ -21,11 +21,15 @@
 --   * A phone number brought in has no consent to texts recorded (20261113001760_text_consent.sql):
 --     the import runs as the server, never as someone signed in, so the database doesn't stamp one.
 --   * Its visits are finished history: they're kept off the business's Google Calendar too.
+--   * Nobody in the office is told either: quote alerts, "this lead is yours" and referral progress
+--     wait while it's quiet (below), and quotes come in with their status, not as drafts changed after.
 --   * Its quotes can't be sent from the app (quote_send_problem below): they're CF's, already sent
---     or not from there. Copy one to a new quote to send it.
+--     or not from there. Copy one to a new quote to send it. Nor answered: the Client Hub never lists
+--     or opens them, and only the import changes their status (cf_status_guard below).
 --   * Its jobs don't make anyone "a past client gone quiet": re-engage emails go by visits made in
 --     the app (private.inactive_clients below).
 --   * No invoices or payments come in, so nothing can fall past due.
+--   * Opted out in GHL (texts or email) is opted out here, for good.
 --
 -- An import key (Settings → Your data → Nightly import key) lets the office Mac's nightly script
 -- bring the files in without anyone signed in. Only its hash is kept; the server checks it and can
@@ -99,14 +103,15 @@ revoke all on function private.cf_ghl_lines(jsonb) from public;
  * Up to 500 rows of one kind for p_company, each with its source_id ("cf:…" or "ghl:…"):
  *   clients         id (the client already here it is, when the plan found one), display_name,
  *                   company_name, phone, email, notes, lead_source, status (lead, active, archived),
- *                   tags, sms_opt_out, created_on, custom {cf_id, ghl_contact_id, cf_date_added},
+ *                   tags, sms_opt_out, email_opt_out, created_on, custom {cf_id, ghl_contact_id, cf_date_added},
  *                   property {line1, line2, city, region, postal_code};
  *   quotes          client_id, title, status (draft, sent, approved, lost), cf_status, brand,
  *                   created_on, pipeline_stage, lines [{name, description, quantity, unit_price}];
  *   jobs            client_id, title, done_on, invoice_numbers, lines;
  *   requests        client_id, title, details, brand, stage, created_on;
  *   close_requests  the source IDs of GHL's deals still open: a request brought in for any other
- *                   that's still new is archived (its deal was won, lost or moved on in GHL).
+ *                   that's still new is archived (its deal was won, lost or moved on in GHL). All
+ *                   of them in one call: it's a list of IDs, not rows, and may be over 500.
  * The server's (the API checks the owner, admin or import key first). Returns [{source_id, id,
  * new, changed}] or, for a row that couldn't be brought in, [{source_id, error}]; for
  * close_requests, {closed}.
@@ -119,10 +124,13 @@ declare
   v_src text;
   v_new boolean;
   v_owned boolean;
+  v_ghl_on_cf boolean;
   v_changed boolean;
   v_client uuid;
   v_status text;
   v_old_status text;
+  v_old_cf text;
+  v_new_cf text;
   v_custom jsonb;
   v_want jsonb;
   v_have jsonb;
@@ -135,12 +143,16 @@ begin
   if p_kind not in ('clients', 'quotes', 'jobs', 'requests', 'close_requests') then
     raise exception 'Bring in clients, quotes, jobs or requests' using errcode = '22023';
   end if;
-  if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) > 500 then
+  -- The leads still open come as one list, however many there are; the rest in batches.
+  if jsonb_typeof(p_rows) is distinct from 'array' or (p_kind <> 'close_requests' and jsonb_array_length(p_rows) > 500) then
     raise exception 'Bring in up to 500 at a time' using errcode = '22023';
   end if;
   if not exists (select 1 from public.companies where id = p_company) then
     raise exception 'Business not found' using errcode = 'P0002';
   end if;
+  -- One import at a time for a business (the nightly one and one started by hand, say): the second
+  -- waits for each batch of the first, then finds what it made by source ID instead of making it twice.
+  perform pg_advisory_xact_lock(hashtextextended('import_cf_ghl:' || p_company::text, 0));
   perform set_config('crewtavo.quiet', 'on', true);
   perform private.cf_ghl_fields(p_company);
 
@@ -163,15 +175,24 @@ begin
       if p_kind = 'clients' then
         v_id := null;
         v_src := null;
+        v_old_cf := null;
         if nullif(r ->> 'id', '') is not null then
-          select id, custom_fields ->> 'source_id' into v_id, v_src from public.clients where id = (r ->> 'id')::uuid and company_id = p_company;
+          select id, custom_fields ->> 'source_id', custom_fields ->> 'cf_id' into v_id, v_src, v_old_cf
+            from public.clients where id = (r ->> 'id')::uuid and company_id = p_company;
         end if;
         if v_id is null then
-          select id, custom_fields ->> 'source_id' into v_id, v_src from public.clients
+          select id, custom_fields ->> 'source_id', custom_fields ->> 'cf_id' into v_id, v_src, v_old_cf from public.clients
            where company_id = p_company and custom_fields ->> 'source_id' = r ->> 'source_id' order by created_at limit 1;
         end if;
         v_new := v_id is null;
         v_owned := coalesce(starts_with(v_src, 'cf:') or starts_with(v_src, 'ghl:'), false);
+        -- A GHL contact who turned out to be a CF record the import already has (one night the CF
+        -- files didn't come, say): CF is the master list, so that client isn't the GHL row's to keep.
+        v_ghl_on_cf := starts_with(r ->> 'source_id', 'ghl:') and coalesce(starts_with(v_src, 'cf:'), false);
+        v_owned := v_owned and not v_ghl_on_cf;
+        -- The CF ID it had and the one it has now (P45 and C900 once a prospect becomes a customer).
+        v_old_cf := upper(coalesce(nullif(v_old_cf, ''), case when starts_with(v_src, 'cf:') then substr(v_src, 4) end));
+        v_new_cf := upper(nullif(r #>> '{custom,cf_id}', ''));
         v_status := coalesce(r ->> 'status', 'lead');
         if v_status not in ('lead', 'active', 'archived') then
           raise exception 'A client comes in as a lead, active or archived' using errcode = '22023';
@@ -200,28 +221,47 @@ begin
                                    array(select jsonb_array_elements_text(coalesce(r -> 'tags', '[]'))),
                                    c.custom_fields || v_custom || jsonb_build_object('source_id', r ->> 'source_id'));
           v_changed := found;
-          -- A prospect who became a customer in CF (P45 is now C900): their quotes and jobs follow the new ID.
-          if v_src is distinct from r ->> 'source_id' and starts_with(v_src, 'cf:') and starts_with(r ->> 'source_id', 'cf:') then
-            v_old_ref := substr(v_src, 4) || ':';
-            v_new_ref := substr(r ->> 'source_id', 4) || ':';
-            update public.quotes q set source_id = 'cf:est:' || v_new_ref || substr(q.source_id, length('cf:est:' || v_old_ref) + 1)
-             where q.company_id = p_company and q.client_id = v_id and starts_with(q.source_id, 'cf:est:' || v_old_ref)
-               and not exists (select 1 from public.quotes o where o.company_id = p_company
-                                 and o.source_id = 'cf:est:' || v_new_ref || substr(q.source_id, length('cf:est:' || v_old_ref) + 1));
-            update public.jobs j set source_id = 'cf:job:' || v_new_ref || substr(j.source_id, length('cf:job:' || v_old_ref) + 1)
-             where j.company_id = p_company and j.client_id = v_id and starts_with(j.source_id, 'cf:job:' || v_old_ref)
-               and not exists (select 1 from public.jobs o where o.company_id = p_company
-                                 and o.source_id = 'cf:job:' || v_new_ref || substr(j.source_id, length('cf:job:' || v_old_ref) + 1));
-          end if;
+        elsif v_ghl_on_cf then
+          -- Only its GHL ID and tags are added: name, phone, status, notes and address stay CF's.
+          update public.clients c
+             set custom_fields = c.custom_fields || v_custom,
+                 tags = array(select distinct t from unnest(c.tags || array(select jsonb_array_elements_text(coalesce(r -> 'tags', '[]')))) t order by t)
+           where c.id = v_id
+             and (c.custom_fields, c.tags) is distinct from
+                 (c.custom_fields || v_custom, array(select distinct t from unnest(c.tags || array(select jsonb_array_elements_text(coalesce(r -> 'tags', '[]')))) t order by t));
+          v_changed := found;
         else
           -- One the app made: only its CF and GHL IDs are noted.
           update public.clients c set custom_fields = c.custom_fields || v_custom
            where c.id = v_id and c.custom_fields is distinct from c.custom_fields || v_custom;
           v_changed := found;
         end if;
+        -- A prospect who became a customer in CF (P45 is now C900): their quotes and jobs follow the new
+        -- ID, whether the import made the client or only linked one the app made, so the next night
+        -- finds them rather than bringing them in again under C900.
+        if not v_new and v_old_cf ~ '^[CP][0-9]+$' and v_new_cf ~ '^[CP][0-9]+$' and v_old_cf <> v_new_cf then
+          v_old_ref := v_old_cf || ':';
+          v_new_ref := v_new_cf || ':';
+          update public.quotes q set source_id = 'cf:est:' || v_new_ref || substr(q.source_id, length('cf:est:' || v_old_ref) + 1)
+           where q.company_id = p_company and q.client_id = v_id and starts_with(q.source_id, 'cf:est:' || v_old_ref)
+             and not exists (select 1 from public.quotes o where o.company_id = p_company
+                               and o.source_id = 'cf:est:' || v_new_ref || substr(q.source_id, length('cf:est:' || v_old_ref) + 1));
+          v_changed := v_changed or found;
+          update public.jobs j set source_id = 'cf:job:' || v_new_ref || substr(j.source_id, length('cf:job:' || v_old_ref) + 1)
+           where j.company_id = p_company and j.client_id = v_id and starts_with(j.source_id, 'cf:job:' || v_old_ref)
+             and not exists (select 1 from public.jobs o where o.company_id = p_company
+                               and o.source_id = 'cf:job:' || v_new_ref || substr(j.source_id, length('cf:job:' || v_old_ref) + 1));
+          v_changed := v_changed or found;
+        end if;
         -- Opted out of texts in GHL, so here too. Never the other way: an opt-out stays.
         if coalesce((r ->> 'sms_opt_out')::boolean, false) then
           update public.clients set sms_opt_out_at = now() where id = v_id and sms_opt_out_at is null;
+          v_changed := v_changed or found;
+        end if;
+        -- Unsubscribed from email in GHL (do not disturb for everything or for email, or an unsubscribe
+        -- tag): no marketing email from here either. Never turned back on.
+        if coalesce((r ->> 'email_opt_out')::boolean, false) then
+          update public.clients set marketing_opt_out = true where id = v_id and not marketing_opt_out;
           v_changed := v_changed or found;
         end if;
         if (v_new or v_owned) and jsonb_typeof(r -> 'property') = 'object' and nullif(btrim(r #>> '{property,line1}'), '') is not null
@@ -248,12 +288,20 @@ begin
           select id, status into v_id, v_old_status from public.quotes where company_id = p_company and source_id = r ->> 'source_id';
           v_new := not found;
           if v_new then
-            -- A draft first, so its lines can go on; every_job_items_added: no trip charge joins them.
-            insert into public.quotes (company_id, client_id, property_id, title, brand, every_job_items_added, source_id, custom_fields, pipeline_stage, created_at)
+            -- Made as it is in CF, status and all, in one insert: what tells the office about a quote
+            -- (quote alerts, referrals) goes by its status changing, and this is history, not news. Its
+            -- lines go on after, as the server, so an approved quote still takes them;
+            -- every_job_items_added: no trip charge joins them. Sent and approved on the estimate's
+            -- day, so the dashboards don't count years of CF's estimates as sent or won today.
+            insert into public.quotes (company_id, client_id, property_id, title, brand, every_job_items_added, source_id, custom_fields, pipeline_stage, created_at,
+                                       status, sent_at, approved_at)
             values (p_company, v_client, (select id from public.properties where client_id = v_client order by created_at, id limit 1),
                     left(coalesce(nullif(btrim(r ->> 'title'), ''), 'Customer Factor estimate'), 200), nullif(r ->> 'brand', ''), true, r ->> 'source_id',
                     jsonb_strip_nulls(jsonb_build_object('cf_status', nullif(r ->> 'cf_status', ''))), nullif(r ->> 'pipeline_stage', ''),
-                    coalesce(private.jobber_noon(r ->> 'created_on'), now()))
+                    coalesce(private.jobber_noon(r ->> 'created_on'), now()),
+                    v_status,
+                    case when v_status <> 'draft' then coalesce(private.jobber_noon(r ->> 'created_on'), now()) end,
+                    case when v_status = 'approved' then coalesce(private.jobber_noon(r ->> 'created_on'), now()) end)
             returning id into v_id;
             v_have := '[]';
             v_changed := true;
@@ -277,7 +325,7 @@ begin
                    pipeline_stage = nullif(r ->> 'pipeline_stage', ''),
                    custom_fields = q.custom_fields || jsonb_strip_nulls(jsonb_build_object('cf_status', nullif(r ->> 'cf_status', ''))),
                    sent_at = case when v_status <> 'draft' then coalesce(q.sent_at, private.jobber_noon(r ->> 'created_on'), now()) else q.sent_at end,
-                   approved_at = case when v_status = 'approved' then coalesce(q.approved_at, now()) else q.approved_at end
+                   approved_at = case when v_status = 'approved' then coalesce(q.approved_at, private.jobber_noon(r ->> 'created_on'), now()) else q.approved_at end
              where q.id = v_id
                and (q.status, q.title, q.brand, q.pipeline_stage, q.custom_fields)
                    is distinct from (v_status, left(coalesce(nullif(btrim(r ->> 'title'), ''), q.title), 200), nullif(r ->> 'brand', ''), nullif(r ->> 'pipeline_stage', ''),
@@ -415,6 +463,128 @@ language sql stable security definer set search_path = '' as $$
           and (q.status = 'approved'
                or (q.status in ('sent', 'changes_requested')
                    and coalesce(q.valid_until, (coalesce(q.sent_at, q.updated_at) at time zone z.tz)::date + 30) >= z.today)))
+     and not exists (
+       select 1 from public.quotes q
+        where q.client_id = c.id and q.status <> 'draft'
+          and greatest(q.sent_at, case when q.status = 'lost' then q.updated_at end) > p_now - interval '182 days')
 $$;
+
+-- A quote brought in from Customer Factor is CF's record: only the import changes how it stands
+-- (sent, approved, lost...). The office can still take one on (convert it to a job) or archive it,
+-- and nothing else can answer it: not the Client Hub's approve, decline or ask-for-changes (the API
+-- refuses those too), not an assistant, not anyone signed in.
+create function private.cf_quote_status_guard() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if coalesce(current_setting('crewtavo.quiet', true), '') <> 'on' and new.status not in ('converted', 'archived') then
+    raise exception 'This quote is Customer Factor history, so it can''t be answered or changed here. Copy it to a new quote instead.' using errcode = '22023';
+  end if;
+  return new;
+end $$;
+revoke all on function private.cf_quote_status_guard() from public;
+create trigger cf_status_guard before update of status on public.quotes
+  for each row when (starts_with(old.source_id, 'cf:') and new.status is distinct from old.status)
+  execute function private.cf_quote_status_guard();
+
+-- ---------------------------------------------------------------------------------------------
+-- Quiet means no one is told
+-- ---------------------------------------------------------------------------------------------
+
+-- What's brought in already happened, so nobody hears about it as if it were news: these three run
+-- on a status or salesperson changing, which an import does when CF's records move on (an estimate
+-- accepted, a lead brought in). Imports run quiet (crewtavo.quiet); everything else is as it was.
+
+-- As in 20261113001660_quote_alerts_skip_who_did_it.sql, and not while quiet.
+create or replace function private.quote_alert() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_over numeric;
+  v_event text;
+  v_client text;
+  v_title text;
+begin
+  if coalesce(current_setting('crewtavo.quiet', true), '') = 'on' then
+    return null;
+  end if;
+  v_event := case
+    when new.status = 'sent' then 'sent'
+    when new.status = 'changes_requested' then 'changes_requested'
+    -- Converted straight from sent (the office heard yes another way) is approved too.
+    when new.status in ('approved', 'converted') and old.status not in ('approved', 'converted') then 'approved'
+  end;
+  if v_event is null or new.is_template or new.client_id is null then
+    return null;
+  end if;
+  v_over := private.quote_alert_over(new.company_id);
+  if v_over is null or new.total < v_over then
+    return null;
+  end if;
+  insert into public.quote_alerts (company_id, quote_id, event, total) values (new.company_id, new.id, v_event, new.total)
+  on conflict do nothing;
+  if not found then
+    return null;
+  end if;
+  v_client := private.client_name(new.client_id);
+  v_title := case v_event
+    when 'sent' then format('Quote #%s for %s was sent to %s', new.number, private.money(new.total), v_client)
+    when 'approved' then format('%s approved quote #%s for %s', v_client, new.number, private.money(new.total))
+    else format('%s asked for changes to quote #%s for %s', v_client, new.number, private.money(new.total)) end;
+  insert into public.notifications (company_id, user_id, kind, title, body, link)
+  select new.company_id, u.user_id, 'quote', left(v_title, 300),
+         left(format('%s. It''s at or above the %s you asked to hear about.', new.title, private.money(v_over)), 1000),
+         '/quotes/' || new.id
+  from (
+    select m.user_id from public.memberships m
+     where m.company_id = new.company_id and m.active and m.role in ('owner', 'admin')
+    union
+    select m.user_id from public.memberships m
+     where m.company_id = new.company_id and m.active and m.user_id = new.salesperson_id
+  ) u
+  -- Not whoever did it: they know. (The client, in the Client Hub, is nobody here.)
+  where u.user_id is distinct from (select auth.uid());
+  return null;
+end $$;
+
+-- As in 20261110000200_sales_areas.sql (a request or quote handed to someone), and not while quiet.
+create or replace function private.tell_assignee(p_company uuid, p_user uuid, p_kind text, p_title text, p_body text, p_link text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_user is null or p_user = (select auth.uid()) or coalesce(current_setting('crewtavo.quiet', true), '') = 'on' then
+    return;
+  end if;
+  if not exists (select 1 from public.memberships m where m.company_id = p_company and m.user_id = p_user and m.active) then
+    return;
+  end if;
+  insert into public.notifications (company_id, user_id, kind, title, body, link)
+  values (p_company, p_user, p_kind, left(p_title, 300), nullif(p_body, ''), p_link);
+end $$;
+
+-- As in 20261031000110_referral_lost.sql, and not while quiet: a friend's history coming in isn't
+-- their referral being won (a reward owed) or lost.
+create or replace function private.referral_progress() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if coalesce(current_setting('crewtavo.quiet', true), '') = 'on' then
+    return null;
+  end if;
+  if new.status is distinct from old.status then
+    if new.status in ('approved', 'converted') then
+      update public.referrals
+         set status = 'won', lost_at = null,
+             reward_status = case when reward_status = 'none' and no_reward_reason = 'lost' then 'pending' else reward_status end,
+             no_reward_reason = case when reward_status = 'none' and no_reward_reason = 'lost' then null else no_reward_reason end
+       where company_id = new.company_id and referred_client_id = new.client_id and status in ('new', 'quoted', 'lost');
+    elsif new.status = 'sent' then
+      update public.referrals
+         set status = 'quoted', lost_at = null,
+             reward_status = case when reward_status = 'none' and no_reward_reason = 'lost' then 'pending' else reward_status end,
+             no_reward_reason = case when reward_status = 'none' and no_reward_reason = 'lost' then null else no_reward_reason end
+       where company_id = new.company_id and referred_client_id = new.client_id and status in ('new', 'lost');
+    elsif new.status = 'lost' then
+      perform private.referral_mark_lost(new.company_id, new.client_id, null, new.id);
+    end if;
+  end if;
+  return null;
+end $$;
 
 notify pgrst, 'reload schema';

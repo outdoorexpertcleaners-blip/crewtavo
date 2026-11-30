@@ -25,6 +25,8 @@ interface Count { new: number; updated: number; unchanged?: number; failed?: num
 interface Result {
   dry_run: boolean;
   files: string[];
+  /** The files a real import needs that didn't come: it won't bring anything in without them. */
+  missing?: string[];
   ignored: string[];
   clients: Count;
   quotes: Count;
@@ -67,6 +69,9 @@ export function CfGhlImportCard() {
         <span className="muted small">
           Your customers, prospects, estimates and past jobs from Customer Factor, and the open leads from GoHighLevel, from the night&apos;s backup files (Business Backups on the office Mac). It&apos;s a copy to look at: bringing it in again updates it, and nothing is texted or emailed to anyone.
         </span>
+        <span className="muted small">
+          Customer Factor and GoHighLevel stay the place to make changes. Each import puts the records it brought in back the way they are there, so an edit made here to one of them (its tags, notes, status, phone or sales stage) is undone the next night. Estimates brought in can&apos;t be sent or answered from here: copy one to a new quote to send it.
+        </span>
       </div>
       <div className="row wrap" style={{ gap: 8 }}>
         <input ref={picker} type="file" multiple accept=".csv,.json" hidden onChange={(e) => void read(e.target.files)} />
@@ -79,10 +84,15 @@ export function CfGhlImportCard() {
           <span className="muted small">{picked.length} of {FILE_NAMES.length} files: {picked.join(", ")}</span>
           <div className="row wrap" style={{ gap: 8 }}>
             <Button loading={run.isPending && run.variables === true} onClick={() => run.mutate(true)}>Check what would come in</Button>
-            {result?.dry_run && (
+            {result?.dry_run && !result.missing?.length && (
               <Button variant="primary" loading={run.isPending && run.variables === false} onClick={() => run.mutate(false)}>Bring it in</Button>
             )}
           </div>
+          {result?.dry_run && Boolean(result.missing?.length) && (
+            <span className="small">
+              To bring it in, pick a night&apos;s full set: {result.missing!.join(", ")} {result.missing!.length === 1 ? "is" : "are"} missing or empty. Without them people could look gone or come in twice.
+            </span>
+          )}
         </>
       )}
       {result && <Summary result={result} />}

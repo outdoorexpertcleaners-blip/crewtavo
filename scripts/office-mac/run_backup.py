@@ -89,9 +89,14 @@ def main():
     else:
         problems.append("Google Drive for desktop is not installed/signed in, so no off-site copy was made.")
 
-    # The app's copy of CF + GHL: only once the import key is in the Keychain.
+    # The app's copy of CF + GHL: only once the import key is in the Keychain, and only on a night
+    # both backups worked. With only some of the files (CF signed out, say), GHL's contacts would
+    # stand in for CF's records and every open lead would look closed; the app refuses that too.
     import app_import
-    if app_import.has_key():
+    if cf.get("status") != "ok" or ghl.get("status") != "ok":
+        problems.append("App import skipped: the Customer Factor or GHL backup failed tonight, so the app keeps last night's copy.")
+        log.info("run_backup: CF or GHL backup failed, app import skipped")
+    elif app_import.has_key():
         r = subprocess.run([sys.executable, str(HERE / "app_import.py"), "--folder", str(out)],
                            cwd=HERE, capture_output=True, text=True, timeout=1800)
         try:
