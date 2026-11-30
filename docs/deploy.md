@@ -584,6 +584,16 @@ Database backups**.
 - **Downloading:** only the owner, and the list, each download and Back up now ask for their
   password. A download goes in the activity and on every owner's bell. The file holds everything,
   pay rates and clients' details included, so keep it somewhere safe.
+- **A copy kept elsewhere, every night:** the owner can make a **nightly backup key** (Settings →
+  Your data, shown once, kept only as a hash) for a script on another computer
+  (`scripts/office-mac/app_backup.py`). With it, and nothing else, the script lists and downloads
+  the good backups (`GET /api/off-site/backups`, `/api/off-site/backups/latest` or `/:id`) and the
+  business's stored files (`GET /api/off-site/files?after=` a page at a time with each file's size
+  and MD5, and `/api/off-site/files/download?path=`), so it keeps a rolling copy of the photos too,
+  downloading only what's new or changed. The key can't sign in, import, or change anything but
+  the time it was last used; making one goes on every owner's bell, and its downloads go in the
+  activity. The import key (Customer Factor + GoHighLevel) is a different key and opens none of
+  this.
 - **Warnings:** the owners hear, by the bell and by email and push (the **Railway** topic; **Storage
   and backups** off Railway), when a night's backup has failed all three tries, and when there's
   been no good backup for over two days. Settings → Your data says why the last one failed.
@@ -607,6 +617,9 @@ backup was made: the same business, people, passwords and data. You need:
 
 Photos and files aren't in the backup. If you also have the old `storage` volume (or its bucket),
 attach it to the new instance's `storage` service before step 1; otherwise they show as missing.
+A copy made with the nightly backup key (`app_backup.py`) keeps each file at its path without the
+business's id folder (the id is in the copy's `.manifest.json`): after the restore, upload each one
+to the `files` bucket at `<business id>/<its path>` (as the owner, or with the service key).
 
 `scripts/restore.mjs` does the work. It refuses an instance that already has a business in it
 unless you add `--replace`, and it either restores everything or changes nothing.

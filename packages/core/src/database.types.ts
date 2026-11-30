@@ -236,6 +236,26 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"backup_keys": {
+                  Row: {
+                    "company_id": string,"created_at": string,"created_by": string | null,"hint": string,"id": string,"key_hash": string,"last_used_at": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "company_id": string,"created_at"?: string,"created_by"?: string | null,"hint": string,"id"?: string,"key_hash": string,"last_used_at"?: string | null
+                  }
+                  Update: {
+                    "company_id"?: string,"created_at"?: string,"created_by"?: string | null,"hint"?: string,"id"?: string,"key_hash"?: string,"last_used_at"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "backup_keys_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: true
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"calendar_events": {
                   Row: {
                     "all_day": boolean,"busy": boolean,"company_id": string,"description": string | null,"ends_at": string | null,"ends_on": string,"id": string,"key": string,"location": string | null,"source_id": string,"starts_at": string | null,"starts_on": string,"synced_at": string,"title": string,"url": string | null
@@ -4466,6 +4486,14 @@ isOneToOne: false
 "claim_autopay_sends":
 { Args: { "p_company"?: string,"p_limit"?: number }; Returns: {
               "bank_limit": number,"company_id": string,"id": string,"invoice_id": string,"send_draft": boolean
+            }[]
+                           },
+"backup_file_list":
+{ Args: { "p_after"?: string,"p_company": string,"p_limit"?: number }; Returns: {
+              "bytes": number,
+"etag": string,
+"name": string,
+"updated_at": string
             }[]
                            },
 "claim_backup":

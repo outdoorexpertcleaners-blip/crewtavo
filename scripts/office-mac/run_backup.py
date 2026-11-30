@@ -10,6 +10,10 @@ see BACKUPS.md). Run by hand any time:
 3. Writes SUMMARY.txt in the folder; if anything failed, pops up a Mac notification.
 4. Optional: brings the folder into the app (app_import.py), only when the app's import key is in
    the Keychain (service oe-app-import). With no key it's skipped, with a line in the log.
+5. Optional: copies the app's own data off the app (app_backup.py), only when the app's backup key
+   is in the Keychain (service oe-app-backup): the newest database backup into <date>/app/ (so it
+   goes to Google Drive with the rest), and the photos and files into one rolling copy,
+   ~/Business Backups/app-files/, which is also kept in Google Drive (only new files are copied).
 """
 import datetime as dt
 import json
@@ -44,6 +48,43 @@ def run(script: str, out: Path) -> dict:
         return {"status": "error", "message": (r.stderr or r.stdout)[-500:]}
 
 
+def app_backup_step(out: Path, lines: list, problems: list):
+    """The app's database backup and files (app_backup.py), when its key is in the Keychain."""
+    import app_backup
+    if not app_backup.has_key():
+        log.info("run_backup: no app backup key in the Keychain, app backup skipped")
+        return
+    r = subprocess.run([sys.executable, str(HERE / "app_backup.py"), "--out", str(out / "app")],
+                       cwd=HERE, capture_output=True, text=True, timeout=3600)
+    try:
+        res = json.loads(r.stdout[r.stdout.index("{"):])
+    except ValueError:
+        res = {"status": "error", "problems": [(r.stderr or r.stdout)[-300:]]}
+    b, f = res.get("backup"), res.get("files")
+    if b:
+        lines.append(f"App database     {b['name']}  {b['bytes'] / 1_000_000:.1f} MB")
+    if f:
+        more = f", {f['left_for_next_time']} more next time" if f.get("left_for_next_time") else ""
+        lines.append(f"App files        {f['in_app']} in the app, {f['downloaded']} new or changed copied{more}")
+    for p in res.get("problems", []) if res.get("status") != "ok" else []:
+        problems.append(f"App backup: {p}")
+
+
+def copy_new_files(src: Path, dest: Path) -> int:
+    """Copies files that are new or a different size into dest (the rolling copy of the app's files)."""
+    copied = 0
+    for f in src.rglob("*"):
+        if not f.is_file() or f.name.endswith(".part"):
+            continue
+        d = dest / f.relative_to(src)
+        if d.is_file() and d.stat().st_size == f.stat().st_size and f.name != ".manifest.json":
+            continue
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, d)
+        copied += 1
+    return copied
+
+
 def notify(message: str):
     subprocess.run(["osascript", "-e",
                     f'display notification {json.dumps(message)} with title "Business backup" sound name "Basso"'])
@@ -71,6 +112,9 @@ def main():
     else:
         problems.append(f"GHL backup FAILED: {ghl.get('status')} {ghl.get('message', '')}")
 
+    # Before the Google Drive copy, so the app's database backup goes there with the rest.
+    app_backup_step(out, lines, problems)
+
     drive = google_drive_folder()
     if drive:
         dest = drive / "Business Backups" / today
@@ -86,6 +130,13 @@ def main():
                     problems.append(f"Google Drive copy FAILED: {e}")
                 else:
                     time.sleep(30)
+        app_files = BACKUP_ROOT / "app-files"
+        if app_files.is_dir():
+            try:
+                n = copy_new_files(app_files, drive / "Business Backups" / "app-files")
+                lines.append(f"App files copied to Google Drive: {n} new or changed")
+            except OSError as e:
+                problems.append(f"Google Drive copy of the app's files FAILED: {e}")
     else:
         problems.append("Google Drive for desktop is not installed/signed in, so no off-site copy was made.")
 

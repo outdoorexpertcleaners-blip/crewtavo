@@ -533,6 +533,11 @@ export async function openBackup(env: Env, admin: Db, id: string): Promise<{ nam
       gone.abort();
     },
   });
-  const stamp = new Date(row.started_at).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
-  return { name: `crewtavo-backup-${stamp}.dump`, bytes: Number(row.bytes), body };
+  return { name: backupFileName(row.started_at), bytes: Number(row.bytes), body };
+}
+
+/** A backup's file name, from when it was started: what a download is called (scripts/restore.mjs reads any name). */
+export function backupFileName(startedAt: string): string {
+  const stamp = new Date(startedAt).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  return `crewtavo-backup-${stamp}.dump`;
 }

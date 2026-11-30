@@ -120,6 +120,8 @@ export interface Vars {
   subcontractorId: string | null;
   /** The nightly import key a request came with (routes/cfGhlImport.ts), when it came with one. */
   importKeyId?: string;
+  /** The nightly backup key a request came with (routes/backupKey.ts), when it came with one. */
+  backupKeyId?: string;
 }
 
 /** A request to the app gets the settings and, from server.ts, the connection it came in on. */

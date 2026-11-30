@@ -28,7 +28,12 @@ export function memoryClient(source: MemoryDb | (() => MemoryDb), who: Row | (()
     auth: { getClaims: async () => ({ data: { claims: typeof who === "function" ? who() : who }, error: null }) },
     storage: {
       from: () => ({
-        download: async (path: string) => (world().files[path] ? { data: new Blob([world().files[path]!]), error: null } : { data: null, error: { message: "not found" } }),
+        // As Storage's download: awaited for the whole file, or .asStream() for it a piece at a time.
+        download: (path: string) => {
+          const file = world().files[path];
+          const whole = async () => (file ? { data: new Blob([file]), error: null } : { data: null, error: { message: "not found" } });
+          return Object.assign(whole(), { asStream: async () => (file ? { data: new Blob([file]).stream(), error: null } : { data: null, error: { message: "not found" } }) });
+        },
         upload: async (path: string, bytes: Uint8Array, options: { upsert?: boolean } = {}) => {
           if (world().files[path] && !options.upsert) return { data: null, error: { message: "The resource already exists" } };
           world().files[path] = new Uint8Array(bytes);
