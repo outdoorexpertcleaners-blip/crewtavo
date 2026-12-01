@@ -461,7 +461,7 @@ async function linkedTo(ctx: Ctx, invoiceId: string): Promise<{ linked: Linked[]
   // Still "creating" after two minutes: the server stopped partway. Clear it so it can be made again.
   if (live?.status === "creating" && Date.now() - Date.parse(live.created_at) > 2 * 60_000) {
     if (live.stripe_id) {
-      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${live.stripe_id}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${live.stripe_id}/void_invoice`).catch(() => undefined));
+      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${live.stripe_id}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${live.stripe_id}/void`).catch(() => undefined));
     }
     await ctx.admin.from("stripe_invoices").delete().eq("id", live.id).eq("status", "creating");
     return { linked: linked.filter((row) => row.id !== live.id), live: undefined };
@@ -585,7 +585,7 @@ async function createStripeInvoice(
     // Leave nothing half made. Drafts can be deleted outright, and one finalized before the
     // failure is voided, so a charge_automatically one can't be charged later.
     if (stripeId) {
-      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${stripeId}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${stripeId}/void_invoice`).catch(() => undefined));
+      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${stripeId}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${stripeId}/void`).catch(() => undefined));
     }
     await ctx.admin.from("stripe_invoices").delete().eq("id", row.id);
     throw error;
@@ -610,7 +610,7 @@ const fetchInvoice = (key: string, id: string) => stripeApi<StripeInvoice>(key, 
 async function voidStripeInvoice(ctx: Ctx, row: Linked): Promise<boolean> {
   if (!row.stripe_id) return false;
   try {
-    await stripeApi(ctx.key, "POST", `/v1/invoices/${row.stripe_id}/void_invoice`);
+    await stripeApi(ctx.key, "POST", `/v1/invoices/${row.stripe_id}/void`);
   } catch (error) {
     if (missing(error)) {
       await detach(ctx.admin, [row.id]);
@@ -2460,7 +2460,7 @@ export async function chargeTip(
   const discard = async () => {
     if (stripeId) {
       const id = stripeId;
-      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${id}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${id}/void_invoice`)).catch(() => undefined);
+      await stripeApi(ctx.key, "DELETE", `/v1/invoices/${id}`).catch(() => stripeApi(ctx.key, "POST", `/v1/invoices/${id}/void`)).catch(() => undefined);
     }
     await admin.from("stripe_invoices").delete().eq("id", row.id);
   };
