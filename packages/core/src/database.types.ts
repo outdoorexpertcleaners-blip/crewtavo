@@ -1230,6 +1230,26 @@ isOneToOne: false
       referencedColumns: ["company_id","id"]
     }
                   ]
+                },"home_layouts": {
+                  Row: {
+                    "brand": string,"company_id": string,"created_at": string,"layout": NonNullable<Json>,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "brand"?: string,"company_id": string,"created_at"?: string,"layout"?: NonNullable<Json>,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "brand"?: string,"company_id"?: string,"created_at"?: string,"layout"?: NonNullable<Json>,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "home_layouts_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"import_keys": {
                   Row: {
                     "company_id": string,"created_at": string,"created_by": string | null,"hint": string,"id": string,"key_hash": string,"last_used_at": string | null
@@ -1712,6 +1732,26 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "quotes"
       referencedColumns: ["company_id","id"]
+    }
+                  ]
+                },"marketing_spend": {
+                  Row: {
+                    "amount": number,"brand": string,"company_id": string,"created_at": string,"id": string,"month": string,"source": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount": number,"brand": string,"company_id": string,"created_at"?: string,"id"?: string,"month": string,"source": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "amount"?: number,"brand"?: string,"company_id"?: string,"created_at"?: string,"id"?: string,"month"?: string,"source"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "marketing_spend_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
     }
                   ]
                 },"measurements": {
@@ -2960,6 +3000,26 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "memberships"
       referencedColumns: ["company_id","user_id"]
+    }
+                  ]
+                },"sales_goals": {
+                  Row: {
+                    "amount": number,"brand": string,"company_id": string,"created_at": string,"month": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount": number,"brand": string,"company_id": string,"created_at"?: string,"month": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "amount"?: number,"brand"?: string,"company_id"?: string,"created_at"?: string,"month"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "sales_goals_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
     }
                   ]
                 },"sending_health": {

@@ -6,6 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Icon } from "@/components/ui/Icon";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { hasRole, useSession } from "@/lib/session";
+import { AdSpendSettings } from "./AdSpendSettings";
 import { AssistantSettings } from "./AssistantSettings";
 import { CalendarSettings } from "./CalendarSettings";
 import { ChecklistSettings } from "./ChecklistSettings";
@@ -24,6 +25,7 @@ import { PriceList } from "./PriceList";
 import { ProfileSettings } from "./ProfileSettings";
 import { RolesSettings } from "./RolesSettings";
 import { SalesAreaSettings } from "./SalesAreaSettings";
+import { SalesGoalsSettings } from "./SalesGoalsSettings";
 import { ScheduleSettings } from "./ScheduleSettings";
 import { SendingSettings } from "./SendingSettings";
 import { t } from "@/lib/i18n";
@@ -99,6 +101,8 @@ export function SettingsPage() {
           {tab === "maps" && <MapsSettings />}
           {tab === "data" && <DataSettings />}
           {tab === "license" && <LicenseSettings />}
+          {tab === "sales-goals" && <SalesGoalsSettings />}
+          {tab === "ad-spend" && <AdSpendSettings />}
         </div>
       </div>
     </>

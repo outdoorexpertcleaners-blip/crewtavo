@@ -310,8 +310,8 @@ describe("installing", () => {
     watchInstall(win as unknown as Window);
     win.dispatchEvent(installPrompt("accepted"));
     expect(currentInstallHint()).toBe("prompt");
-    // The crew's card is on Home (crew view) and My day only; the office's Home leaves it out.
-    expect(read("src/features/home/HomePage.tsx")).toMatch(/\{!isOffice && <InstallAppCard \/>\}/);
+    // The crew's card is on their Home (CrewHome) and My day only; the office's Home (the daily glance) leaves it out.
+    expect(read("src/features/home/CrewHome.tsx")).toMatch(/\{!isOffice && <InstallAppCard \/>\}/);
     expect(read("src/features/field/FieldTodayPage.tsx")).toMatch(/\{!hasRole\(session, "admin", "office", "estimator"\) && <InstallAppCard \/>\}/);
   });
 
