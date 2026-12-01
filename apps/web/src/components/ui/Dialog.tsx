@@ -46,6 +46,8 @@ export function Dialog({
   if (open) shown.current = { title, description, children };
   const exited = useRef(onExited);
   exited.current = onExited;
+  // Set for a moment when a field inside already used up an Escape (see onKeyDown below).
+  const escapeUsed = useRef(false);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -93,8 +95,32 @@ export function Dialog({
       onClose={() => {
         if (!ref.current?.open) onClose();
       }}
+      // Escape in a field with its own open list (an address's suggestions, a tag's) closes just that
+      // list: the field marks the key as handled (preventDefault). Some browsers still go on to cancel
+      // the dialog, which would close the whole form and lose what was typed, so a cancel that comes
+      // from an Escape something inside already used is ignored. The same goes for an Escape that
+      // only ended typing in another script (a Japanese or Chinese keyboard's composing).
+      //
+      // The browser's own AutoFill list (Safari's contacts and addresses, which ignores
+      // autocomplete="off") can't be seen from the page, so its Escape arrives looking unused. So
+      // the first Escape in a text box with something typed in it only leaves that box, and the
+      // form stays open; a second Escape closes it. An empty box, or focus elsewhere, closes at once.
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        const used = e.defaultPrevented || e.nativeEvent.isComposing;
+        const box = e.target instanceof HTMLInputElement && TYPED_INPUTS.has(e.target.type) && e.target.value.trim() ? e.target : null;
+        if (!used && !box) return;
+        if (box) {
+          // Chrome then skips the cancel; other browsers' cancel is caught by escapeUsed.
+          e.preventDefault();
+          ref.current?.focus({ preventScroll: true });
+        }
+        escapeUsed.current = true;
+        setTimeout(() => (escapeUsed.current = false));
+      }}
       onCancel={(e) => {
         e.preventDefault();
+        if (escapeUsed.current) return;
         onClose();
       }}
     >
@@ -115,6 +141,9 @@ export function Dialog({
     </dialog>
   );
 }
+
+/** The kinds of input someone types words into, where the browser may offer its own AutoFill list. */
+const TYPED_INPUTS = new Set(["text", "search", "email", "tel", "url"]);
 
 /**
  * Most dialogs close by not being rendered any more ({editing && <EditDialog open />}), which would

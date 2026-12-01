@@ -27,6 +27,7 @@ import { addDaysIso, formatDate, formatMoneyCents, formatTaxRate, todayIn } from
 import { useListAnimation } from "@/lib/motion";
 import { useRememberRecent } from "@/lib/recent";
 import { can, hasRole, useSession } from "@/lib/session";
+import { t } from "@/lib/i18n";
 import { toast } from "@/lib/toast";
 import { undoable } from "@/lib/undo";
 import { contractTemplate, documentCompany, invoiceDocument, invoiceFill, NO_CONTRACT, useDocumentTemplate, useInvoiceContract, useLetterhead, type DocumentInvoice, type InvoiceQuote } from "../documents/data";
@@ -35,6 +36,7 @@ import { readJobDiscounts, refreshJobInvoices } from "../jobs/JobDiscountNote";
 import { InvoiceDrawings } from "../measure/drawings";
 import { LineItems } from "../quotes/LineItems";
 import { DiscountRows } from "../quotes/PromoRow";
+import { actionFailed } from "./actionErrors";
 import { paidWords } from "./creditRules";
 import { AddWorkDialog } from "./AddWorkDialog";
 import { recordPayment, type PaymentMethod } from "./recordPayment";
@@ -137,8 +139,9 @@ function InvoicePageScreen() {
     return before && promoJobId ? goneInvoiceWords(id, before, await readJobDiscounts(promoJobId)) : null;
   };
   // Status changes, from the header and its menu. Voided, the toast says where a promo discount went.
+  // Refused, a toast says which change didn't happen and the database's reason (actionErrors.ts).
   const update = useMutation({
-    meta: { success: (_: unknown, p: TablesUpdate<"invoices">) => (p.status === "sent" ? "Invoice marked as sent" : p.status === "draft" ? "Invoice moved back to draft" : null), tone: "invoice" },
+    meta: { success: (_: unknown, p: TablesUpdate<"invoices">) => (p.status === "sent" ? "Invoice marked as sent" : p.status === "draft" ? "Invoice moved back to draft" : null), tone: "invoice", inline: true },
     mutationFn: async (patch: TablesUpdate<"invoices">) => {
       const change = async () => unwrap(await supabase().from("invoices").update(patch).eq("id", id));
       if (patch.status === "void") return followingPromo(change);
@@ -149,6 +152,8 @@ function InvoicePageScreen() {
       if (patch.status === "void") toast.success("Invoice voided", { description: note ?? undefined, tone: "invoice" });
       refresh();
     },
+    onError: (error, patch) =>
+      actionFailed(patch.status === "void" ? t("Couldn't void the invoice") : patch.status === "sent" ? t("Couldn't mark the invoice as sent") : patch.status === "draft" ? t("Couldn't move the invoice back to draft") : t("Couldn't change the invoice"))(error),
   });
   // The fields on the page, saved as they're left: "Saving…" and "Saved" beside the status.
   const save = useSaveStatus();
@@ -166,11 +171,15 @@ function InvoicePageScreen() {
   const unchanged = () => save.status === "edited" && save.reset();
   // Written off: what's left isn't counted as owed any more (or is again, undone).
   const writeOff = useMutation({
-    meta: { success: (_: unknown, on: boolean) => (on ? "Invoice written off" : "Write-off undone"), tone: "invoice" },
+    meta: { success: (_: unknown, on: boolean) => (on ? "Invoice written off" : "Write-off undone"), tone: "invoice", inline: true },
     mutationFn: async (on: boolean) => unwrap(await supabase().from("invoices").update({ status: on ? "written_off" : "sent" }).eq("id", id)),
     onSuccess: refresh,
+    onError: (error, on) => actionFailed(on ? t("Couldn't write off the invoice") : t("Couldn't undo the write-off"))(error),
   });
+  // Delete draft. Refused (most often: it was sent, so Stripe still has a copy open for a few
+  // minutes after it went back to draft), a toast says so with the database's reason (actionErrors.ts).
   const remove = useMutation({
+    meta: { inline: true },
     mutationFn: () => followingPromo(async () => unwrap(await supabase().from("invoices").delete().eq("id", id))),
     onSuccess: (note) => {
       toast.success("Draft invoice deleted", { description: note ?? undefined, tone: "invoice" });
@@ -178,13 +187,15 @@ function InvoicePageScreen() {
       queryClient.invalidateQueries({ queryKey: ["invoices", session.company.id] });
       navigate("/invoices", { replace: true });
     },
+    onError: actionFailed(t("Couldn't delete the draft")),
   });
   // Undone from its toast (see takeOff below), which also says when it fails.
   // Remove late fee: the fee line comes off and late fees are off for it (the database does both, and says why when it can't).
   const removeLateFee = useMutation({
-    meta: { success: "Late fee removed", tone: "invoice" },
+    meta: { success: "Late fee removed", tone: "invoice", inline: true },
     mutationFn: async () => unwrap(await supabase().rpc("remove_late_fee", { p_invoice: id })),
     onSuccess: refresh,
+    onError: actionFailed(t("Couldn't remove the late fee")),
   });
   const removePayment = useMutation({
     meta: { inline: true },

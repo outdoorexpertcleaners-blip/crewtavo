@@ -192,9 +192,27 @@ export function workToBill(input: { time: readonly LoggedTime[]; materials: read
   return { hours, materials: [...groups.values()] };
 }
 
+const HOURLY_UNIT = /^(hr|hrs|hour|hours)$/i;
+
+/**
+ * Whether a job is a set price (a quote's or the office's lines), not billed by the time it takes.
+ * The job's lines say it: a job with lines that come to more than nothing, none of them sold by the
+ * hour, is a set price, so the crew's clocked hours are for payroll and job costing, not the
+ * customer's bill. A job with no priced lines, or with a line by the hour (Labor at $75/hr), is
+ * time and materials. There's no billing_mode for this: billing_mode only says WHEN a job is
+ * invoiced (when it's done, by progress, per visit or on a schedule), never how it's priced.
+ * Add logged work uses it to stay out of the way after Create invoice on a set-price job, and to
+ * start with nothing ticked when it's opened by hand there (a $2 quote job once offered 0.02 h of
+ * Labor, ticked, one click from going on the bill).
+ */
+export function setPrice(lines: ReadonlyArray<{ quantity: Amount; unit_price: Amount; unit?: string | null }>): boolean {
+  if (lines.some((l) => HOURLY_UNIT.test((l.unit ?? "").trim()))) return false;
+  return lines.reduce((sum, l) => sum + lineTotal(l.quantity, l.unit_price), 0) > 0;
+}
+
 /** The price list items hours can be billed at (sold by the hour), with Labor first: the one it starts on. */
 export function laborRates(services: readonly PriceItem[]): PriceItem[] {
-  const hourly = services.filter((s) => s.active !== false && /^(hr|hrs|hour|hours)$/i.test(s.unit.trim()));
+  const hourly = services.filter((s) => s.active !== false && HOURLY_UNIT.test(s.unit.trim()));
   return hourly.sort((a, b) => Number(b.name.trim().toLowerCase() === "labor") - Number(a.name.trim().toLowerCase() === "labor") || a.name.localeCompare(b.name));
 }
 

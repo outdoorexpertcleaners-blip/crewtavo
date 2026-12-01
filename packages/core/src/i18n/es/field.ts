@@ -184,6 +184,8 @@ export default {
   "The work": "El trabajo",
   "Bring": "Llevar",
   "Notes for the office": "Notas para la oficina",
+  // The crew's notes for the office, as the visit's details show them (schedule/VisitDetails.tsx).
+  "Notes from the crew": "Notas de la cuadrilla",
   "Extra work they asked about, damage you noticed, materials used…": "Trabajo extra que pidieron, daños que viste, materiales que usaste…",
   "Add a receipt": "Agregar un recibo",
   // A receipt that looks to be in already (jobs/expenseMaterials.ts).

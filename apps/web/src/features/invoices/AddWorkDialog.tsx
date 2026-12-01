@@ -4,8 +4,12 @@
  * price list: hours at an item sold by the hour (Labor unless the office picks another), never at
  * what the worker is paid; materials at their item's price, and ones logged without an item priced
  * here. The database holds each to one invoice (20261104000300_time_and_materials.sql).
+ *
+ * A set-price job (core setPrice: its lines come to a price, none by the hour, like a washing quote)
+ * isn't billed by its hours: after Create invoice this stays away, and opened by hand from the
+ * invoice it starts with nothing ticked, so logged work only goes on the bill when someone picks it.
  */
-import { entryHours, laborRates, minimumTopUp, workLines, workToBill, type LoggedTime, type MaterialGroup } from "@crewtavo/core/billing";
+import { entryHours, laborRates, minimumTopUp, setPrice, workLines, workToBill, type LoggedTime, type MaterialGroup } from "@crewtavo/core/billing";
 import { lineTotal } from "@crewtavo/core/money";
 import { localDate } from "@crewtavo/core/time";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,13 +32,15 @@ function useLoggedWork(invoiceId: string, jobId: string) {
     queryKey: ["invoice", invoiceId, "logged-work"],
     queryFn: async () => {
       const db = supabase();
-      const [invoice, time, materials, invoices, services] = await Promise.all([
+      const [invoice, time, materials, invoices, services, jobLines] = await Promise.all([
         db.from("invoices").select("id, status, kind, minimum_charge, lines:invoice_line_items(quantity, unit_price, kind, sort)").eq("id", invoiceId).maybeSingle(),
         // All of the job's time and materials, however long it has run: what isn't read can't be billed.
         everyRow(() => db.from("time_entries").select("id, user_id, started_at, ended_at, category, approved_at").eq("job_id", jobId).not("ended_at", "is", null), { order: "started_at" }),
         everyRow(() => db.from("job_materials").select("id, name, quantity, unit, service_id, logged_at").eq("job_id", jobId), { order: "logged_at" }),
         db.from("invoices").select("lines:invoice_line_items(time_entry_ids, material_ids)").eq("job_id", jobId).neq("status", "void").limit(500),
         db.from("services").select("id, name, unit, unit_price, taxable, active").eq("company_id", company.id),
+        // The job's own lines: whether it's a set price or billed by its time (core setPrice).
+        db.from("job_line_items").select("quantity, unit_price, unit").eq("job_id", jobId),
       ]);
       const time_ = time as LoggedTime[];
       const ids = [...new Set(time_.map((t) => t.user_id))];
@@ -44,6 +50,7 @@ function useLoggedWork(invoiceId: string, jobId: string) {
         invoice: unwrap(invoice),
         names: new Map(people.map((p) => [p.user_id, p.full_name?.trim() || "Someone"])),
         rates: laborRates(services_),
+        setPrice: setPrice(unwrap(jobLines)),
         ...workToBill({ time: time_, materials, billed: unwrap(invoices).flatMap((i) => i.lines), services: services_ }),
       };
     },
@@ -52,7 +59,8 @@ function useLoggedWork(invoiceId: string, jobId: string) {
 
 /**
  * skipEmpty: as the step after Create invoice, it closes by itself when there's nothing to add (or
- * the invoice isn't one that bills the job's work), so the office goes straight on to the invoice.
+ * the invoice isn't one that bills the job's work, or the job is a set price), so the office goes
+ * straight on to the invoice.
  */
 export function AddWorkDialog({ invoiceId, jobId, onClose, skipEmpty = false }: { invoiceId: string; jobId: string; onClose: () => void; skipEmpty?: boolean }) {
   const { company } = useSession();
@@ -61,21 +69,24 @@ export function AddWorkDialog({ invoiceId, jobId, onClose, skipEmpty = false }: 
   const data = work.data;
   const billable = Boolean(data?.invoice && data.invoice.status === "draft" && ["standard", "visits"].includes(data.invoice.kind));
   const empty = Boolean(data && (!billable || (!data.hours.length && !data.materials.length)));
+  // After Create invoice, a set-price job's invoice is already its price: nothing to offer.
+  const skip = skipEmpty && Boolean(data && (empty || data.setPrice));
   const closed = useRef(false);
   useEffect(() => {
-    if ((empty || work.error) && skipEmpty && !closed.current) {
+    if ((skip || work.error) && skipEmpty && !closed.current) {
       closed.current = true;
       onClose();
     }
-  }, [empty, work.error, skipEmpty, onClose]);
+  }, [skip, work.error, skipEmpty, onClose]);
 
   const [hours, setHours] = useState<string[] | null>(null);
   const [rateId, setRateId] = useState("");
   const [picked, setPicked] = useState<string[] | null>(null);
   const [prices, setPrices] = useState<Record<string, string>>({});
-  // Everything ticked to start, but materials still to price (and hours with no hourly item to bill them at).
-  const shownHours = hours ?? (data?.rates.length ? data.hours.map((t) => t.id) : []);
-  const shownPicked = picked ?? data?.materials.filter((m) => m.unit_price !== null).map((m) => m.key) ?? [];
+  // Everything ticked to start, but materials still to price (and hours with no hourly item to bill
+  // them at). On a set-price job nothing is: its price already covers the work.
+  const shownHours = hours ?? (data?.rates.length && !data.setPrice ? data.hours.map((t) => t.id) : []);
+  const shownPicked = picked ?? (data?.setPrice ? [] : data?.materials.filter((m) => m.unit_price !== null).map((m) => m.key) ?? []);
   const rate = data?.rates.find((r) => r.id === rateId) ?? data?.rates[0] ?? null;
   const priceOf = (m: MaterialGroup) => m.unit_price ?? (prices[m.key]?.trim() ? Number(prices[m.key]) : null);
 
@@ -110,13 +121,14 @@ export function AddWorkDialog({ invoiceId, jobId, onClose, skipEmpty = false }: 
     },
   });
 
-  if ((skipEmpty && (!data || empty)) && !work.error) return null;
+  if ((skipEmpty && (!data || skip)) && !work.error) return null;
   const toggle = (list: string[], id: string, on: boolean) => (on ? [...list, id] : list.filter((x) => x !== id));
   return (
     <Dialog open onClose={onClose} title="Add logged work" description="Hours and materials logged on this job that no invoice has yet." size="lg">
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); add.mutate(); }} className="stack">
         {work.isPending && <Skeleton height={120} radius={8} />}
         {data && empty && <p className="muted">{billable ? "Nothing logged on this job is waiting to be billed." : "Logged work goes on a draft invoice for the job's work."}</p>}
+        {data && !empty && data.setPrice && <p className="muted small">This job is a set price, so its hours and materials are already in it. Tick only work to charge for on top.</p>}
         {data && !empty && data.hours.length > 0 && (
           <section className="stack-sm">
             <div className="row-between wrap" style={{ gap: 8 }}>

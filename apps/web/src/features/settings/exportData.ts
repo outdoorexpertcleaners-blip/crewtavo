@@ -86,7 +86,7 @@ export async function exportEverything(session: Session, step: (what: string) =>
 
   step("Reading visits and invoices…");
   const [visits, assignees, crews, crewMembers, invoices, invoiceLines, payments, visitExtras] = await Promise.all([
-    everyRow(() => db.from("visits").select("id, job_id, request_id, property_id, kind, title, status, scheduled_on, starts_at, ends_at, crew_id, notes, completed_at, invoice_id").eq("company_id", companyId), ALL),
+    everyRow(() => db.from("visits").select("id, job_id, request_id, property_id, kind, title, status, scheduled_on, starts_at, ends_at, crew_id, notes, crew_notes, completed_at, invoice_id").eq("company_id", companyId), ALL),
     everyRow(() => db.from("visit_assignees").select("visit_id, user_id").eq("company_id", companyId), { ...ALL, key: ["visit_id", "user_id"] }),
     everyRow(() => db.from("crews").select("id, name, lead_user_id, active").eq("company_id", companyId), ALL),
     everyRow(() => db.from("crew_members").select("crew_id, user_id").eq("company_id", companyId), { ...ALL, key: ["crew_id", "user_id"] }),
@@ -230,7 +230,7 @@ export async function exportEverything(session: Session, step: (what: string) =>
       ["Date", (v) => v.scheduled_on], ["Starts", (v) => (v.starts_at ? localTime(new Date(v.starts_at), timeZone) : "")], ["Ends", (v) => (v.ends_at ? localTime(new Date(v.ends_at), timeZone) : "")],
       ["Title", (v) => v.title], ["Type", (v) => words(v.kind)], ["Status", (v) => words(v.status)], ["Job #", (v) => jobNumber(v.job_id)], ["Client", (v) => clientName(visitClient(v))],
       ["Property", (v) => address(v.property_id ?? (v.job_id ? jobById.get(v.job_id)?.property_id : null))], ["Crew", (v) => (v.crew_id ? crewById.get(v.crew_id)?.name : "")],
-      ["People", (v) => peopleOn(v.id).join("; ")], ["Notes", (v) => v.notes], ["Completed", (v) => when(v.completed_at)],
+      ["People", (v) => peopleOn(v.id).join("; ")], ["Notes", (v) => v.notes], ["Crew notes", (v) => v.crew_notes], ["Completed", (v) => when(v.completed_at)],
       ["Invoice #", (v) => (v.invoice_id ? invoiceById.get(v.invoice_id)?.number : "")], ["Job ID", (v) => v.job_id], ["Visit ID", (v) => v.id],
     ]),
     sheet("visit-extras.csv", visitExtras, [

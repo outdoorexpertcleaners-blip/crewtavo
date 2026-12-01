@@ -210,7 +210,7 @@ const as = (who: string, path: string, init: { method?: string; body?: unknown; 
 
 /**
  * What a sub may reach: their own account (not a company's), My day and their visits' status and
- * notes, push, their own photo, and their own job offers. Everything else answers 403.
+ * their notes for the office, push, their own photo, and their own job offers. Everything else answers 403.
  */
 const SUB_ROUTES = new Set([
   "GET /api/me",
@@ -396,18 +396,19 @@ describe("the API, for a sub", () => {
     expect(calls.filter((c) => c.path === "rpc/visit_contact").map((c) => c.body)).toEqual([{ p_visit: VISIT }]);
   });
 
-  it("lets a sub change their visit's status and notes, and nothing else", async () => {
+  it("lets a sub change their visit's status and their notes for the office, and nothing else", async () => {
     const world = withAl();
-    world.tables.visits = [{ id: VISIT, company_id: CO, title: "Tear off", status: "scheduled" }];
+    world.tables.visits = [{ id: VISIT, company_id: CO, title: "Tear off", status: "scheduled", notes: "Gate code 1234" }];
     serve(world);
     expect((await as(AL, `/visits/${VISIT}`, { method: "PATCH", body: { status: "en_route", forward_only: true } })).status).toBe(200);
-    expect((await as(AL, `/visits/${VISIT}`, { method: "PATCH", body: { notes: "Soft decking" } })).status).toBe(200);
-    expect(world.tables.visits[0]).toMatchObject({ status: "en_route", notes: "Soft decking" });
-    for (const change of [{ title: "Easy" }, { scheduled_on: "2026-10-26" }, { assignee_ids: [AL] }, { status: "cancelled" }, { status: "unscheduled" }]) {
+    expect((await as(AL, `/visits/${VISIT}`, { method: "PATCH", body: { crew_notes: "Soft decking" } })).status).toBe(200);
+    expect(world.tables.visits[0]).toMatchObject({ status: "en_route", crew_notes: "Soft decking", notes: "Gate code 1234" });
+    // The office's instructions (notes) are theirs to read, not change.
+    for (const change of [{ notes: "No code" }, { title: "Easy" }, { scheduled_on: "2026-10-26" }, { assignee_ids: [AL] }, { status: "cancelled" }, { status: "unscheduled" }]) {
       const res = await as(AL, `/visits/${VISIT}`, { method: "PATCH", body: change });
       expect(res.status, JSON.stringify(change)).toBe(403);
     }
-    expect(world.tables.visits[0]).toMatchObject({ title: "Tear off", status: "en_route" });
+    expect(world.tables.visits[0]).toMatchObject({ title: "Tear off", status: "en_route", notes: "Gate code 1234" });
   });
 
   it("lets a sub's Complete tapped offline carry the time it was tapped", async () => {

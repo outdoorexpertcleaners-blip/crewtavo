@@ -66,7 +66,10 @@ interface Visit {
   time_fixed?: boolean;
   hold_reason: string | null;
   crew_id: string | null;
+  /** The office's instructions for the crew. */
   notes: string | null;
+  /** The crew's notes for the office, from the phone (read in the visit form and details). */
+  crew_notes?: string | null;
   job: { id: string; number: number; title: string; client: { id: string; display_name: string } | null } | null;
   property: { id: string; line1: string; line2?: string | null; city: string | null; region?: string | null; postal_code?: string | null; lat: number | null; lng: number | null } | null;
   /** Where an entry with no client property is (a task). */

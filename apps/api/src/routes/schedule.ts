@@ -137,7 +137,7 @@ schedule.get("/schedule", requireUser, requireCompany(WITH_SUBS), async (c) => {
   return c.json({ ...range, visits: await withContact(range.visits), unscheduled: await withContact(range.unscheduled) });
 });
 
-/** Changes a visit. The crew and subs change their own visit's status and notes (services/schedule.ts). */
+/** Changes a visit. The crew and subs change their own visit's status and their notes for the office (crew_notes), not the office's instructions (notes): services/schedule.ts. */
 schedule.patch("/visits/:id", requireUser, requireCompany(WITH_SUBS), async (c) => {
   const body = await readJson(c, visitChangeInput);
   const visit = await updateVisit(scope(c), param(c, "id"), body);

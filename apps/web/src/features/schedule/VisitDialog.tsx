@@ -45,7 +45,13 @@ export interface VisitInput {
   ends_at?: string | null;
   scheduled_on?: string | null;
   crew_id?: string | null;
+  /** The office's instructions for the crew: the crew reads them on the phone, and can't change them. */
   notes?: string | null;
+  /**
+   * The crew's notes for the office, written on the phone (visits.crew_notes). Shown here to read,
+   * never saved from this form, so the office's instructions and the crew's notes can't replace each other.
+   */
+  crew_notes?: string | null;
   assignee_ids?: string[];
   /** A new visit with no set time (from the schedule's "anytime" row). */
   anytime?: boolean;
@@ -525,6 +531,12 @@ export function VisitDialog({ visit, onClose, onSaved }: { visit: VisitInput; on
         )}
 
         <Field label="Instructions for the crew" optional><textarea className="textarea" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={5000} /></Field>
+        {visit.crew_notes && (
+          <div className="stack-sm">
+            <strong className="small">Notes from the crew</strong>
+            <span className="pre-wrap small">{visit.crew_notes}</span>
+          </div>
+        )}
         {visit.id && <VisitChecklists visitId={visit.id} />}
         {/* A repeating job's visit: work done on it alone, billed once with it. Saved as it's added, apart from the form. */}
         {visit.id && visit.job_id && (visit.kind ?? "job") === "job" && <VisitExtrasEditor visitId={visit.id} jobId={visit.job_id} onChanged={onSaved} />}

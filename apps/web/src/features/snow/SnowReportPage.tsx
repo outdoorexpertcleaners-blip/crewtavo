@@ -4,6 +4,11 @@
  * forecast), when the crew set out, arrived and left, how long they were there, who did it, and the
  * photos from the visit with when each was taken. Every time is as the app recorded it: the crew's
  * clock on the visit, and their taps in the field app. On the same paper as a paving worksheet.
+ *
+ * The "Notes" on the report are the crew's own (visits.crew_notes, their "Notes for the office" in
+ * the field app), because they say what was done. The office's instructions (visits.notes) are left
+ * off on purpose: they're for the crew, and can hold things like a gate code that shouldn't go to a
+ * customer or into a claim.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
@@ -18,7 +23,7 @@ import { useSession } from "@/lib/session";
 import { inches, nameOf, type Member } from "./snowData";
 
 const VISIT =
-  "id, title, scheduled_on, status, completed_at, completed_by, notes, job:jobs(number, title, client:clients(display_name), property:properties(line1, line2, city, region, postal_code)), crew:crews(name), assignees:visit_assignees(user_id), storm:snow_visits(snow_date, event:snow_events(kind, forecast_in, actual_in, actual_by))";
+  "id, title, scheduled_on, status, completed_at, completed_by, crew_notes, job:jobs(number, title, client:clients(display_name), property:properties(line1, line2, city, region, postal_code)), crew:crews(name), assignees:visit_assignees(user_id), storm:snow_visits(snow_date, event:snow_events(kind, forecast_in, actual_in, actual_by))";
 
 async function loadReport(visitId: string) {
   const db = supabase();
@@ -97,7 +102,7 @@ export function SnowReportPage() {
             </tbody>
           </table>
         </section>
-        {visit.notes && <section><h2>Notes</h2><p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{visit.notes}</p></section>}
+        {visit.crew_notes && <section><h2>Notes</h2><p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{visit.crew_notes}</p></section>}
         <section>
           <h2>Photos</h2>
           {photos.length === 0 ? (

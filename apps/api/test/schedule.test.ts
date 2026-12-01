@@ -210,3 +210,45 @@ describe("a Complete tapped in the field", () => {
     expect(tapTime("completed", undefined, now)).toBeNull();
   });
 });
+
+describe("the office's instructions and the crew's notes", () => {
+  const VISIT = "00000000-0000-4000-8000-0000000000f1";
+  /** A Supabase client for someone in `role`, keeping the changes asked of the visit. */
+  const as = (role: "owner" | "office" | "crew_lead" | "field_crew" | "subcontractor") => {
+    const updates: Array<Record<string, unknown>> = [];
+    const from = () => {
+      const builder: Record<string, unknown> = {};
+      for (const name of ["select", "eq", "in", "is", "order"]) builder[name] = () => builder;
+      builder.update = (payload: Record<string, unknown>) => (updates.push(payload), builder);
+      builder.maybeSingle = () => Promise.resolve({ data: { id: VISIT }, error: null });
+      builder.then = (resolve: (r: unknown) => unknown) => resolve({ data: [{ id: VISIT, scheduled_on: null, starts_at: null, crew_id: null, status: "scheduled" }], error: null });
+      return builder;
+    };
+    const scope = { db: { from } as never, companyId: "00000000-0000-4000-8000-000000000001", role, permissions: [], userId: "00000000-0000-4000-8000-0000000000f2" };
+    return { change: (body: unknown) => updateVisit(scope, VISIT, visitChangeInput.parse(body)), updates };
+  };
+
+  it("lets the crew and a sub write their notes for the office, in crew_notes", async () => {
+    for (const role of ["field_crew", "subcontractor"] as const) {
+      const { change, updates } = as(role);
+      await change({ crew_notes: "Dog in the yard, gate was open" });
+      expect(updates, role).toEqual([{ crew_notes: "Dog in the yard, gate was open" }]);
+    }
+  });
+
+  it("keeps the office's instructions from being changed by the crew or a sub", async () => {
+    for (const role of ["field_crew", "subcontractor"] as const) {
+      const { change, updates } = as(role);
+      await expect(change({ notes: "Gate was open" }), role).rejects.toMatchObject({ status: 403 });
+      expect(updates, role).toEqual([]);
+    }
+  });
+
+  it("lets the office and a crew lead change the instructions", async () => {
+    for (const role of ["owner", "office", "crew_lead"] as const) {
+      const { change, updates } = as(role);
+      await change({ notes: "Back gate code 1234" });
+      expect(updates, role).toEqual([{ notes: "Back gate code 1234" }]);
+    }
+  });
+});

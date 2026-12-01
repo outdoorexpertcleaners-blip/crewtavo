@@ -168,7 +168,10 @@ export function AddressSearch({
     } else if (e.key === "ArrowUp" && items.length) {
       e.preventDefault();
       setIndex((i) => (i <= 0 ? items.length - 1 : i - 1));
-    } else if (e.key === "Escape" && open) {
+    } else if (e.key === "Escape" && showList) {
+      // Only while the list shows: then Escape closes just the list, and a dialog around it stays
+      // open (Dialog ignores an Escape a field used). With no list showing, Dialog decides: it leaves
+      // a box with words in it first, and closes on the next Escape.
       e.preventDefault();
       close();
     } else if (e.key === "Enter" && !onSubmit && index >= 0 && items[index]) {

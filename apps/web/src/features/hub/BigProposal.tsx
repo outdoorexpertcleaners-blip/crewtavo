@@ -18,6 +18,7 @@ import { ApiError } from "@/lib/api";
 import { formatMoneyCents as formatMoney, todayIn } from "@/lib/format";
 import { sanitizeHtml } from "@/lib/html";
 import type { HubBrandProposal, QuoteView } from "./document";
+import { proposalLines } from "./proposalLines";
 import s from "./BigProposal.module.css";
 
 /** Where this modified version's source code is, as its license asks of a version others use over the web. */
@@ -291,8 +292,10 @@ function ProposalTable({ data, look }: { data: QuoteView; look: HubBrandProposal
   const q = data.quote;
   const p = q.property;
   const cityLine = p ? [p.city, [p.region, p.postal_code].filter(Boolean).join("  ")].filter(Boolean).join(", ") : "";
-  // The lines on the option shown (every line, without options), as the client would sign it today.
-  const lines = q.lines.filter((l) => (!l.option_id || l.option_id === q.option_id) && (!l.optional || l.selected));
+  // The lines on the option shown (every line, without options), as the client would sign it today,
+  // then the optional ones not chosen yet, listed apart so the customer sees them while reading (as
+  // CF's proposal did) without them counting toward the Total or the Deposit (proposalLines.ts).
+  const { included: lines, addOns } = proposalLines(q.lines, q.option_id);
   const deposit = Number(q.deposit_amount) || 0;
   return (
     <div className={s.pt}>
@@ -308,6 +311,15 @@ function ProposalTable({ data, look }: { data: QuoteView; look: HubBrandProposal
               <LineRows key={l.id ?? i} name={l.name} amount={l.quantity * l.unit_price} quantity={l.quantity} unit={l.unit} unitPrice={l.unit_price} description={l.description} />
             ))}
           </tbody>
+          {addOns.length > 0 && (
+            // Its own body under its own heading row, so it reads as apart from the price above.
+            <tbody className={s.addOns}>
+              <tr><th colSpan={2}>Optional add-ons <span className={s.addOnsNote}>(not included in the total; choose them when you accept)</span></th></tr>
+              {addOns.map((l, i) => (
+                <LineRows key={l.id ?? `opt-${i}`} name={l.name} amount={l.quantity * l.unit_price} quantity={l.quantity} unit={l.unit} unitPrice={l.unit_price} description={l.description} optional />
+              ))}
+            </tbody>
+          )}
         </table>
       </div>
       <table className={s.tot}>
@@ -323,12 +335,13 @@ function ProposalTable({ data, look }: { data: QuoteView; look: HubBrandProposal
   );
 }
 
-function LineRows({ name, amount, quantity, unit, unitPrice, description }: { name: string; amount: number; quantity: number; unit: string; unitPrice: number; description: string | null }) {
+/** One service and its description. An optional add-on says so beside its name and shows its price as "Optional". */
+function LineRows({ name, amount, quantity, unit, unitPrice, description, optional = false }: { name: string; amount: number; quantity: number; unit: string; unitPrice: number; description: string | null; optional?: boolean }) {
   return (
     <>
       <tr>
-        <td><span className={s.nm}>{name}</span>{quantity !== 1 && <span className={s.qty}> ({quantity} {unit} × {formatMoney(unitPrice)})</span>}</td>
-        <td className={s.amt}>{formatMoney(amount)}</td>
+        <td><span className={s.nm}>{name}</span>{quantity !== 1 && <span className={s.qty}> ({quantity} {unit} × {formatMoney(unitPrice)})</span>}{optional && <span className={s.optTag}> (optional)</span>}</td>
+        <td className={s.amt}>{optional ? <span className={s.optAmt}>+{formatMoney(amount)}</span> : formatMoney(amount)}</td>
       </tr>
       {description && <tr><td className={s.desc} colSpan={2}>{description}</td></tr>}
     </>

@@ -101,13 +101,15 @@ export function FieldVisitPage() {
       const row = unwrapOne(
         await supabase()
           .from("visits")
-          .select("id, title, kind, status, starts_at, ends_at, scheduled_on, notes, address, hold_reason, completed_at, invoice_id, series_day, series_total, crew_id, assignees:visit_assignees(user_id), equipment:visit_equipment(equipment:equipment(id, name, kind)), job:jobs(id, number, title, instructions, property_id, custom_fields, kind, status, pricing, client:clients(id, display_name, phone, sms_opt_out_at, social_photos_opt_out)), request:requests(id, title, details, client:clients(id, display_name, phone, sms_opt_out_at, social_photos_opt_out)), property:properties(id, line1, city, region, postal_code, lat, lng, notes, custom_fields)")
+          .select("id, title, kind, status, starts_at, ends_at, scheduled_on, notes, crew_notes, address, hold_reason, completed_at, invoice_id, series_day, series_total, crew_id, assignees:visit_assignees(user_id), equipment:visit_equipment(equipment:equipment(id, name, kind)), job:jobs(id, number, title, instructions, property_id, custom_fields, kind, status, pricing, client:clients(id, display_name, phone, sms_opt_out_at, social_photos_opt_out)), request:requests(id, title, details, client:clients(id, display_name, phone, sms_opt_out_at, social_photos_opt_out)), property:properties(id, line1, city, region, postal_code, lat, lng, notes, custom_fields)")
           .eq("id", id)
           .maybeSingle(),
         msg("This visit"),
       );
+      // The crew's own notes (crew_notes) as last typed on this phone; the office's instructions
+      // (notes) are only read here.
       const notes = pendingVisitSave<VisitNotesSave>(queryClient, "visit-notes", id);
-      return { ...row, status: pendingVisitStatus(queryClient, id) ?? row.status, notes: notes ? notes.notes : row.notes };
+      return { ...row, status: pendingVisitStatus(queryClient, id) ?? row.status, crew_notes: notes ? notes.notes : row.crew_notes };
     },
   });
   const v = visit.data;
@@ -171,14 +173,16 @@ export function FieldVisitPage() {
   // Which step is on its way: finding the phone's place comes first for one that clocks.
   const going = statusTap.locating?.id === id ? statusTap.locating.status : statusMutation.isPending && !statusMutation.isPaused ? (statusMutation.variables?.status ?? null) : null;
 
-  // Notes save a moment after the crew stops typing, and when they leave the box.
+  // The crew's notes for the office (visits.crew_notes, apart from the office's instructions in
+  // visits.notes, so neither replaces the other) save a moment after they stop typing, and when they
+  // leave the box.
   const showing = useShowing();
   const saveNotes = useMutation({
     mutationKey: ["visit-notes"],
     scope: FIELD_SCOPE,
     meta: { inline: true },
     onMutate: (change: VisitNotesSave) => {
-      queryClient.setQueryData<typeof visit.data>(["field-visit", id], (old) => old && { ...old, notes: change.notes });
+      queryClient.setQueryData<typeof visit.data>(["field-visit", id], (old) => old && { ...old, crew_notes: change.notes });
     },
     onError: toastIfGone(showing),
     // Not waited on: the next field action in line goes without waiting for this reload.
@@ -194,8 +198,8 @@ export function FieldVisitPage() {
     if (!visit.data) return;
     if (notesIn.current && (notesSending > 0 || notesSave.waiting() || document.activeElement?.id === "visit-notes")) return;
     notesIn.current = true;
-    setNotes(visit.data.notes ?? "");
-  }, [visit.data?.notes, visit.isSuccess, notesSending]);
+    setNotes(visit.data.crew_notes ?? "");
+  }, [visit.data?.crew_notes, visit.isSuccess, notesSending]);
 
   if (visit.isPending) return <DetailSkeleton />;
   if (visit.error || !v) {
@@ -308,9 +312,12 @@ export function FieldVisitPage() {
           see what was said before they knock. Not a sub's: they deal with the job, not the client. */}
       {!sub && teamClient && <Timeline clientId={teamClient.id} />}
 
-      {(v.job?.instructions || v.request?.details) && (
+      {/* The office's instructions for this visit (the visit form's "Instructions for the crew"), then
+          the job's and the request's, all to read: the crew's own notes are under Notes for the office. */}
+      {(v.notes || v.job?.instructions || v.request?.details) && (
         <section className="card card-pad stack-sm" style={{ background: "var(--note)", borderColor: "var(--note-border)" }}>
           <strong>{t("Instructions")}</strong>
+          {v.notes && <p className="pre-wrap" style={{ margin: 0 }}>{v.notes}</p>}
           {v.job?.instructions && <Note text={v.job.instructions} />}
           {v.request?.details && <p className="pre-wrap" style={{ margin: 0 }}>{v.request.details}</p>}
         </section>

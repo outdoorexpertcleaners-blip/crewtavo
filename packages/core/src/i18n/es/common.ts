@@ -595,4 +595,13 @@ export default {
   "Link copied": "Enlace copiado",
   "Paperwork for {company}": "Documentos para {company}",
   "That file didn't come through. Try sending it again.": "Ese archivo no llegó. Intenta enviarlo de nuevo.",
+  // Invoice page menu actions the database refused (apps/web/src/features/invoices/actionErrors.ts).
+  "Couldn't void the invoice": "No se pudo anular la factura",
+  "Couldn't mark the invoice as sent": "No se pudo marcar la factura como enviada",
+  "Couldn't move the invoice back to draft": "No se pudo devolver la factura a borrador",
+  "Couldn't change the invoice": "No se pudo cambiar la factura",
+  "Couldn't write off the invoice": "No se pudo dar de baja la factura",
+  "Couldn't undo the write-off": "No se pudo deshacer la baja",
+  "Couldn't delete the draft": "No se pudo borrar el borrador",
+  "Couldn't remove the late fee": "No se pudo quitar el recargo por mora",
 } satisfies Catalog;

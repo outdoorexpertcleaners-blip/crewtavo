@@ -253,6 +253,12 @@ export async function saveChecklist(v: ChecklistSave) {
   );
 }
 
+/**
+ * The crew's "Notes for the office" on a visit. They go in visits.crew_notes, not visits.notes (the
+ * office's instructions for the crew, which the crew only reads): 202612010013001_visit_crew_notes.sql.
+ * The field is still called `notes` here so saves waiting on a phone from before the change, which
+ * have it under that name, go to the crew's notes too and never over the instructions.
+ */
 export interface VisitNotesSave {
   visitId: string;
   notes: string | null;
@@ -261,7 +267,7 @@ export interface VisitNotesSave {
 }
 
 export async function saveVisitNotes(v: VisitNotesSave) {
-  await api.patch(`/visits/${v.visitId}`, { notes: v.notes }, { companyId: v.companyId });
+  await api.patch(`/visits/${v.visitId}`, { crew_notes: v.notes }, { companyId: v.companyId });
 }
 
 export interface PhotoShareChange {

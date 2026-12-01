@@ -29,7 +29,7 @@ export async function companyZone(s: Scope): Promise<{ tz: string; settings: Rec
 }
 
 export const VISIT_FIELDS =
-  "id, title, kind, status, scheduled_on, starts_at, ends_at, route_order, time_fixed, hold_reason, crew_id, notes, address, series_id, series_day, series_total, job:jobs(id, number, title, client:clients(id, display_name)), property:properties(id, line1, line2, city, region, postal_code, lat, lng), assignees:visit_assignees(user_id), equipment:visit_equipment(equipment_id)";
+  "id, title, kind, status, scheduled_on, starts_at, ends_at, route_order, time_fixed, hold_reason, crew_id, notes, crew_notes, address, series_id, series_day, series_total, job:jobs(id, number, title, client:clients(id, display_name)), property:properties(id, line1, line2, city, region, postal_code, lat, lng), assignees:visit_assignees(user_id), equipment:visit_equipment(equipment_id)";
 
 /** Whether a date is one of the days in `off` (daysOff()). */
 const isOff = (off: readonly number[], date: string) => off.includes(weekday(date));
@@ -148,7 +148,13 @@ export const visitChangeInput = z.object({
   scheduled_on: isoDate.nullable().optional(),
   crew_id: uuid.nullable().optional(),
   status: z.enum(STATUSES).optional(),
+  /** The office's instructions for the crew (the visit form's "Instructions for the crew"). */
   notes: z.string().max(5000).nullable().optional(),
+  /**
+   * The crew's notes for the office, from the phone (FieldVisitPage). Kept apart from the office's
+   * instructions so neither replaces the other (202612010013001_visit_crew_notes.sql).
+   */
+  crew_notes: z.string().max(5000).nullable().optional(),
   address: z.string().trim().max(300).nullable().optional(),
   /** Keep this start time when the route is organized. */
   time_fixed: z.boolean().optional(),
@@ -186,13 +192,16 @@ export function tapTime(status: string | undefined, completedAt: string | undefi
 /** The steps a crew takes a visit through, in order. */
 const CREW_STEPS: Record<string, number> = { unscheduled: 0, scheduled: 0, en_route: 1, in_progress: 2, completed: 3 };
 
-/** What a sub changes on their own visit (the database holds them to it: private.visit_sub_guard). */
-const SUB_FIELDS = ["status", "notes", "forward_only", "completed_at", "from"];
+/**
+ * What a sub changes on their own visit (the database holds them to it: private.visit_sub_guard):
+ * its status and their notes for the office (crew_notes), never the office's instructions (notes).
+ */
+const SUB_FIELDS = ["status", "crew_notes", "forward_only", "completed_at", "from"];
 const SUB_STATUSES = ["scheduled", "en_route", "in_progress", "completed"];
 
 export async function updateVisit(s: Scope, id: string, body: z.infer<typeof visitChangeInput>) {
   if (s.role === "subcontractor") {
-    if (Object.keys(body).some((k) => !SUB_FIELDS.includes(k))) throw new HttpError(403, "You can change a visit's status and notes. Ask the office about anything else.");
+    if (Object.keys(body).some((k) => !SUB_FIELDS.includes(k))) throw new HttpError(403, "You can change a visit's status and your notes for the office. Ask the office about anything else.");
     if (body.status && !SUB_STATUSES.includes(body.status)) throw new HttpError(403, "Ask the office to cancel or move this visit.");
   }
   const { assignee_ids, equipment_ids, shift_series, forward_only, completed_at, from, ...fields } = body;
@@ -217,6 +226,9 @@ export async function updateVisit(s: Scope, id: string, body: z.infer<typeof vis
   // Which visits and people: the database decides (every crew with the "schedule" area, a crew
   // lead's own crew without it). See private.schedules_crew().
   if (reschedules && !DISPATCH.includes(s.role)) throw new HttpError(403, "Your role can't reschedule or reassign visits.");
+  // The instructions are the office's: the field crew reads them and writes its own notes for the
+  // office in crew_notes (the database holds them to it too: private.visit_crew_guard).
+  if ("notes" in fields && !DISPATCH.includes(s.role)) throw new HttpError(403, "The instructions are the office's. Write yours in Notes for the office.");
   if (fields.starts_at && fields.ends_at && Date.parse(fields.ends_at) <= Date.parse(fields.starts_at)) throw new HttpError(400, "The visit has to end after it starts.");
   const moves = ["starts_at", "scheduled_on", "crew_id"].some((k) => k in fields);
   const before =

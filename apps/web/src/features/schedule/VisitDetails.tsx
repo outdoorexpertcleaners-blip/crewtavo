@@ -1,6 +1,7 @@
 /**
  * A visit at a glance, the way Google Calendar opens an event: when, where (tap for directions in
- * your maps app), who it's for, the crew and people, equipment, gate code and instructions. Edit
+ * your maps app), who it's for, the crew and people, equipment, gate code, instructions and the
+ * crew's notes for the office (visits.crew_notes, written on the phone, apart from the instructions). Edit
  * opens the visit form; nothing changes from here by accident. A sheet on phones.
  */
 import { marketingOn } from "@crewtavo/core/marketing";
@@ -39,7 +40,7 @@ export function VisitDetails({ visitId, onClose, onEdit }: { visitId: string; on
         await supabase()
           .from("visits")
           .select(
-            "id, title, kind, status, scheduled_on, starts_at, ends_at, route_order, time_fixed, notes, address, hold_reason, series_day, series_total, crew:crews(name, color), assignees:visit_assignees(user_id), equipment:visit_equipment(equipment:equipment(name)), job:jobs(id, number, title, instructions, client:clients(id, display_name, phone, email)), request:requests(id, title, details, client:clients(id, display_name, phone, email)), property:properties(id, label, line1, line2, city, region, postal_code, lat, lng, notes)",
+            "id, title, kind, status, scheduled_on, starts_at, ends_at, route_order, time_fixed, notes, crew_notes, address, hold_reason, series_day, series_total, crew:crews(name, color), assignees:visit_assignees(user_id), equipment:visit_equipment(equipment:equipment(name)), job:jobs(id, number, title, instructions, client:clients(id, display_name, phone, email)), request:requests(id, title, details, client:clients(id, display_name, phone, email)), property:properties(id, label, line1, line2, city, region, postal_code, lat, lng, notes)",
           )
           .eq("id", visitId)
           .maybeSingle(),
@@ -166,6 +167,18 @@ export function VisitDetails({ visitId, onClose, onEdit }: { visitId: string; on
                     {v.notes && <span className="pre-wrap">{v.notes}</span>}
                     {v.job?.instructions && <Note className="muted" text={v.job.instructions} />}
                     {!v.job && v.request?.details && <span className="pre-wrap muted">{v.request.details}</span>}
+                  </div>
+                </>
+              )}
+
+              {/* What the crew wrote for the office on the phone ("Notes for the office"), apart from the
+                  instructions above so neither replaces the other. */}
+              {v.crew_notes && (
+                <>
+                  <Icon name="messages" size={16} />
+                  <div className="stack-sm">
+                    <strong>{t("Notes from the crew")}</strong>
+                    <span className="pre-wrap">{v.crew_notes}</span>
                   </div>
                 </>
               )}

@@ -10,6 +10,8 @@ import type { PatternTable } from "../patterns";
 export const ERRORS: PatternTable = [
   // Visits, from the field (private.visit_crew_guard, private.visit_sub_guard, routes/schedule.ts)
   ["You can change a visit's status and notes. Ask the office about anything else.", "Puedes cambiar el estado y las notas de una visita. Pregúntale a la oficina por lo demás."],
+  ["You can change a visit's status and your notes for the office. Ask the office about anything else.", "Puedes cambiar el estado de una visita y tus notas para la oficina. Pregúntale a la oficina por lo demás."],
+  ["The instructions are the office's. Write yours in Notes for the office.", "Las instrucciones son de la oficina. Escribe las tuyas en Notas para la oficina."],
   ["You can change your own crew's visits. Ask the office to change this one.", "Puedes cambiar las visitas de tu cuadrilla. Pídele a la oficina que cambie esta."],
   ["You can change your own crew's visits. Ask the office to move this one.", "Puedes cambiar las visitas de tu cuadrilla. Pídele a la oficina que mueva esta."],
   ["Ask the office to cancel, move or reopen this visit.", "Pídele a la oficina que cancele, mueva o vuelva a abrir esta visita."],

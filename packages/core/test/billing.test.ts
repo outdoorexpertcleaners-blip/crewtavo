@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { laborRates, LATE_FEE_LAW_NOTE, lateFeeAmount, lateFeeCouldApply, lateFeeNotice, lateFeeOn, lateFeeTerm, lateFeeSettings, minimumCharge, minimumTopUp, workLines, workToBill, type LoggedTime } from "../src/billing";
+import { laborRates, LATE_FEE_LAW_NOTE, lateFeeAmount, lateFeeCouldApply, lateFeeNotice, lateFeeOn, lateFeeTerm, lateFeeSettings, minimumCharge, minimumTopUp, setPrice, workLines, workToBill, type LoggedTime } from "../src/billing";
 
 describe("the minimum charge", () => {
   it("tops the charges up to the minimum, as the database's Minimum charge line does", () => {
@@ -173,5 +173,18 @@ describe("time and materials", () => {
     ]);
     // The gasket kit has no price list item: it goes on once the office prices it.
     expect(workLines({ hours: [], rate: labor, materials, prices: { "name:gasket kit|ea": 12 }, timeZone: "UTC" }).at(-1)).toMatchObject({ name: "Gasket kit", unit_price: 12, material_ids: ["m3"] });
+  });
+});
+
+describe("a set-price job", () => {
+  it("is one whose lines come to a price, none of them by the hour", () => {
+    expect(setPrice([{ quantity: 1, unit_price: 450, unit: "each" }, { quantity: 1, unit_price: 2 }])).toBe(true);
+    expect(setPrice([{ quantity: 1, unit_price: 2, unit: null }])).toBe(true);
+  });
+
+  it("is time and materials with no priced lines, or a line sold by the hour", () => {
+    expect(setPrice([])).toBe(false);
+    expect(setPrice([{ quantity: 1, unit_price: 0 }])).toBe(false);
+    expect(setPrice([{ quantity: 1, unit_price: 450 }, { quantity: 3, unit_price: 75, unit: " Hr " }])).toBe(false);
   });
 });

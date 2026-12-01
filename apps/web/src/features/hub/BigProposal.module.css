@@ -96,6 +96,15 @@
 .nm { font-weight: var(--bp-item-weight, 600); color: var(--bp-item, #0066ff); }
 .qty { color: #777; font-size: 13px; }
 .desc { padding-bottom: 14px !important; white-space: pre-line; }
+/* Optional add-ons not chosen yet: under their own heading (a pale band in the brand's color rather
+   than the solid header), the price in grey with a "+" as it isn't in the total. Printing keeps them. */
+.addOns th {
+  background: #fff; color: var(--bp-ink-strong); text-align: left !important; height: auto;
+  padding: 22px 5px 6px 17px; border-bottom: 2px solid var(--bp-brand);
+}
+.addOnsNote { font-weight: 400; font-size: 13px; color: #777; }
+.optTag { color: #777; font-size: 13px; font-style: italic; }
+.optAmt { color: #777; }
 .tot { width: 40%; min-width: 260px; margin: 40px 2% 0 auto; border-collapse: collapse; font-size: 13px; }
 .tot td { padding: 0 5px; text-align: right; line-height: 20px; }
 .tot td:last-child { width: 110px; font-size: 14px; }
