@@ -8,10 +8,15 @@
  * Customer Factor and GoHighLevel keep their own days in created_at, sent_at, approved_at and their
  * visits' completed_at, while their updated_at is the night of the import. A lead source for anyone
  * whose lead came in before June 1 says "Before tracking" (dated by the lead itself, leadDate).
+ *
+ * The quote numbers are GoHighLevel's from June 1 on: its deals come in as quotes (one each, worth
+ * the deal, dated the day it was made) and count here, while Customer Factor's estimates from June 1
+ * on are the same sales again and don't (core salesDates.ts countsAsSale). A deal says nothing about
+ * how long a client took to say yes, so the average days to approve goes by the other quotes only.
  */
 import { breakPay, isUnpaidBreak } from "@crewtavo/core/breaks";
 import { marketingOn } from "@crewtavo/core/marketing";
-import { doneOn, leadDate, trackedSource } from "@crewtavo/core/salesDates";
+import { countsAsSale, doneOn, isDealQuote, leadDate, trackedSource } from "@crewtavo/core/salesDates";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Icon } from "@/components/ui/Icon";
@@ -66,10 +71,10 @@ function Sales({ range }: { range: Range }) {
     queryFn: async () => {
       const db = supabase();
       const [quotes, clients] = await Promise.all([
-        everyRow(() => db.from("quotes").select("id, status, total, sent_at, approved_at, salesperson_id, created_by, lost_reason, client:clients(lead_source, created_at, requests(web_visit, created_at))").eq("company_id", cid).gte("sent_at", range.start).lt("sent_at", range.end)),
+        everyRow(() => db.from("quotes").select("id, status, total, source_id, created_at, sent_at, approved_at, salesperson_id, created_by, lost_reason, client:clients(lead_source, created_at, requests(web_visit, created_at))").eq("company_id", cid).gte("sent_at", range.start).lt("sent_at", range.end)),
         everyRow(() => db.from("clients").select("id, lead_source, status, created_at, requests(web_visit, created_at)").eq("company_id", cid).gte("created_at", range.start).lt("created_at", range.end)),
       ]);
-      return { quotes, clients };
+      return { quotes: quotes.filter((q) => countsAsSale(q, company.timezone)), clients };
     },
   });
   const buckets = bucketsFor(range);
@@ -80,7 +85,7 @@ function Sales({ range }: { range: Range }) {
         const won = d.quotes.filter((q) => ["approved", "converted"].includes(q.status));
         const lost = d.quotes.filter((q) => q.status === "lost");
         const open = d.quotes.filter((q) => ["sent", "changes_requested"].includes(q.status));
-        const approvalDays = won.filter((q) => q.approved_at && q.sent_at).map((q) => (Date.parse(q.approved_at!) - Date.parse(q.sent_at!)) / 86_400_000);
+        const approvalDays = won.filter((q) => q.approved_at && q.sent_at && !isDealQuote(q.source_id)).map((q) => (Date.parse(q.approved_at!) - Date.parse(q.sent_at!)) / 86_400_000);
         const avgDays = approvalDays.length ? sum(approvalDays, (n) => n) / approvalDays.length : null;
         const people = new Map<string, { id: string; name: string; sent: number; won: number; value: number; sentValue: number }>();
         for (const q of d.quotes) {

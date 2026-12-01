@@ -6,7 +6,7 @@
 import { listRange } from "@crewtavo/core/salesDates";
 import { describe, expect, it } from "vitest";
 import { wheelSideways } from "../src/features/pipeline/boardScroll";
-import { agoText, approvedSince, closedSince, olderLabel, shortDay } from "../src/features/pipeline/PipelinePage";
+import { agoText, approvedSince, cardLink, closedSince, isImportedQuote, olderLabel, shortDay } from "../src/features/pipeline/PipelinePage";
 import { quoteDateFilter } from "../src/features/quotes/QuotesPage";
 
 const NY = "America/New_York";
@@ -84,5 +84,21 @@ describe("scrolling the sales board sideways", () => {
     expect(wheelSideways({ ...spot, deltaX: 120, deltaY: 30 })).toBeNull();
     expect(wheelSideways({ ...spot, boardScrolls: false })).toBeNull();
     expect(wheelSideways({ ...spot, deltaY: 0 })).toBeNull();
+  });
+});
+
+describe("cards brought in from Customer Factor and GoHighLevel", () => {
+  it("are history: a CF estimate's or a GHL deal's quote, never the app's own", () => {
+    expect(isImportedQuote("cf:est:C424:2026-05-01")).toBe(true);
+    expect(isImportedQuote("ghl:deal:o1")).toBe(true);
+    expect(isImportedQuote(null)).toBe(false);
+    expect(isImportedQuote("jobber:12")).toBe(false);
+  });
+
+  it("a deal opens its client, as a deal isn't a quote to open; the rest open their own page", () => {
+    expect(cardLink({ kind: "quote", id: "q1", deal: true, clientId: "c1" })).toBe("/clients/c1");
+    expect(cardLink({ kind: "quote", id: "q1", deal: false, clientId: "c1" })).toBe("/quotes/q1");
+    expect(cardLink({ kind: "quote", id: "q1", deal: true, clientId: null })).toBe("/quotes/q1");
+    expect(cardLink({ kind: "request", id: "r1", deal: false, clientId: null })).toBe("/requests/r1");
   });
 });

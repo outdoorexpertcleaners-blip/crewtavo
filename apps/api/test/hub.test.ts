@@ -116,16 +116,38 @@ vi.mock("../src/lib/supabase", () => {
         is: (column: string, value: unknown) => (filters.push((row) => (row[column] ?? null) === value), builder),
         not: (column: string, op: string, value: unknown) => (filters.push((row) => (op === "is" ? (row[column] ?? null) !== value : true)), builder),
         in: (column: string, values: unknown[]) => (filters.push((row) => values.includes(row[column])), builder),
-        // PostgREST's "either of these": the shapes the Hub uses, "col.is.null" and `col.not.like."pre*"`.
+        // PostgREST's "either of these": the shapes the Hub uses, "col.is.null", `col.not.like."pre*"`
+        // and "and(…, …)" holding those.
         or: (expression: string) => {
-          const tests = expression.split(",").map((part) => {
+          // The parts at the top level: commas inside and(…) belong to it.
+          const parts = (text: string) => {
+            const out: string[] = [];
+            let depth = 0;
+            let part = "";
+            for (const ch of text) {
+              if (ch === "," && depth === 0) (out.push(part), (part = ""));
+              else {
+                if (ch === "(") depth++;
+                if (ch === ")") depth--;
+                part += ch;
+              }
+            }
+            return [...out, part];
+          };
+          const test = (part: string): ((row: Row) => boolean) => {
+            const all = /^and\((.*)\)$/.exec(part);
+            if (all) {
+              const each = parts(all[1]!).map(test);
+              return (row) => each.every((keep) => keep(row));
+            }
             const [column, ...rest] = part.split(".");
             const op = rest.join(".");
             if (op === "is.null") return (row: Row) => (row[column!] ?? null) === null;
             const like = /^not\.like\."?([^"*]*)\*"?$/.exec(op);
             if (like) return (row: Row) => typeof row[column!] === "string" && !(row[column!] as string).startsWith(like[1]!);
             throw new Error(`The test's or() doesn't understand ${part}`);
-          });
+          };
+          const tests = parts(expression).map(test);
           filters.push((row) => tests.some((keep) => keep(row)));
           return builder;
         },
@@ -422,6 +444,15 @@ describe("a quote brought in from Customer Factor, in the Client Hub", () => {
     expect(state.calls.some((c) => ["approve_hub_quote", "hub_deposit_invoice", "accept_hub_range", "apply_promo_code"].includes(c.name))).toBe(false);
     expect(state.tables.quotes![0]!.status).toBe("sent");
     expect(state.tables.messages ?? []).toHaveLength(0);
+  });
+
+  it("nor does one made from a GoHighLevel deal: not on the home page, and its link doesn't open", async () => {
+    roofer({ source_id: "ghl:deal:o1", exact_sent_at: "2026-10-24T15:00:00Z" });
+    state.tables.quotes!.push({ ...state.tables.quotes![0], id: "q-app", number: 1043, source_id: null, range_low: null, range_high: null, total: 950 });
+    const body = await (await hub({ t: "client", id: CLIENT })).json();
+    expect(body.quotes.map((q: { id: string }) => q.id)).toEqual(["q-app"]);
+    expect((await hub({ t: "quote", id: QUOTE })).status).toBe(404);
+    expect((await hub({ t: "quote", id: QUOTE }, "/approve", { name: "Dana Whitfield", signature: PNG })).status).toBe(404);
   });
 
   it("still shows in the office's preview", async () => {

@@ -5,7 +5,11 @@
  *   POST   /api/import/cf-ghl              the night's files: { files: { "cf-customers.csv": "…", … },
  *                                          dry_run } as JSON, or each file as a multipart field.
  *                                          A dry run (dry_run=true, in the body or the address)
- *                                          says what would come in and writes nothing.
+ *                                          says what would come in and writes nothing. Quotes are
+ *                                          counted apart: "quotes" from CF's estimates, "deals"
+ *                                          from GHL's deals, and "won_since_tracking" adds up GHL's
+ *                                          won deals since June 1, 2026 per brand, to check the
+ *                                          sales board against GHL.
  *   GET    /api/import/cf-ghl/key          whether the business has a nightly import key, its last
  *                                          4 characters and when it was last used
  *   POST   /api/import/cf-ghl/key          a new key (any old one stops working), shown this once
@@ -17,6 +21,7 @@
  */
 import { ADMINS } from "@crewtavo/core";
 import { cfGhlFileName, missingCfGhlFiles, planCfGhlImport, summarizeCfGhlPlan, type CfGhlExistingClient, type CfGhlFiles, type CfGhlPlan } from "@crewtavo/core/cfGhlImport";
+import { isDealQuote } from "@crewtavo/core/salesDates";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv, Env } from "../env";
@@ -103,13 +108,14 @@ async function readFiles(c: Context<AppEnv>): Promise<{ files: CfGhlFiles; dryRu
   return { files: files as CfGhlFiles, dryRun, ignored };
 }
 
-/** Today where the business is (YYYY-MM-DD). */
-async function companyToday(env: Env, companyId: string): Promise<string> {
+/** Today where the business is (YYYY-MM-DD), and its time zone (for the day each GHL deal was made). */
+async function companyToday(env: Env, companyId: string): Promise<{ today: string; timeZone: string | undefined }> {
   const { data } = await adminClient(env).from("companies").select("timezone").eq("id", companyId).maybeSingle();
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: data?.timezone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: data?.timezone || "UTC", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return { today, timeZone: data?.timezone || undefined };
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return { today: new Date().toISOString().slice(0, 10), timeZone: undefined };
   }
 }
 
@@ -127,26 +133,31 @@ async function everyRow<T>(page: (from: number, to: number) => PromiseLike<{ dat
 /** The plan for this business, from the files and what it has already. */
 async function planFor(env: Env, companyId: string, files: CfGhlFiles) {
   const admin = adminClient(env);
-  const [existing, services, quotes, jobs, requests, today] = await Promise.all([
+  const [existing, services, quotes, deals, jobs, requests, zone] = await Promise.all([
     everyRow((a, b) => admin.from("clients").select("id, phone, email, custom_fields").eq("company_id", companyId).order("id").range(a, b)),
     everyRow((a, b) => admin.from("services").select("name").eq("company_id", companyId).order("id").range(a, b)),
     everyRow((a, b) => admin.from("quotes").select("source_id").eq("company_id", companyId).like("source_id", "cf:%").order("id").range(a, b)),
+    everyRow((a, b) => admin.from("quotes").select("source_id").eq("company_id", companyId).like("source_id", "ghl:%").order("id").range(a, b)),
     everyRow((a, b) => admin.from("jobs").select("source_id").eq("company_id", companyId).like("source_id", "cf:%").order("id").range(a, b)),
     everyRow((a, b) => admin.from("requests").select("source_id").eq("company_id", companyId).like("source_id", "ghl:%").order("id").range(a, b)),
     companyToday(env, companyId),
   ]);
   const plan = planCfGhlImport(files, {
-    today,
+    today: zone.today,
+    timeZone: zone.timeZone,
     existing: existing as unknown as CfGhlExistingClient[],
     priceList: services.map((s) => s.name),
   });
-  const known = new Set([...quotes, ...jobs, ...requests].map((r) => r.source_id).filter((s): s is string => Boolean(s)));
+  const known = new Set([...quotes, ...deals, ...jobs, ...requests].map((r) => r.source_id).filter((s): s is string => Boolean(s)));
   return { plan, known };
 }
 
 interface Tally { new: number; updated: number; unchanged: number; failed: number }
 
-/** Applies the plan: clients first (for their ids), then quotes, jobs and requests, then the leads whose deals moved on. */
+/**
+ * Applies the plan: clients first (for their ids), then CF's estimates and GHL's deals (both quotes,
+ * counted apart), jobs and requests, then the leads whose deals moved on and the deals GHL no longer has.
+ */
 async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
   const admin = adminClient(env);
   const problems: string[] = [];
@@ -176,7 +187,8 @@ async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
       const client_id = clients.ids.get(client_source_id);
       return client_id ? [{ ...rest, client_id }] : [];
     });
-  const quotes = await run("quotes", withClient(plan.quotes));
+  const quotes = await run("quotes", withClient(plan.quotes.filter((q) => !isDealQuote(q.source_id))));
+  const deals = await run("quotes", withClient(plan.quotes.filter((q) => isDealQuote(q.source_id))));
   const jobs = await run("jobs", withClient(plan.jobs));
   const requests = await run("requests", withClient(plan.requests));
   let closed = 0;
@@ -185,7 +197,16 @@ async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
     if (error) throw dbError(error);
     closed = Number((data as { closed?: number } | null)?.closed ?? 0);
   }
-  return { clients: clients.tally, quotes: quotes.tally, jobs: jobs.tally, requests: { ...requests.tally, closed }, problems };
+  // A deal GHL no longer has (deleted, its contact now a test, or back at a lead stage): its quote is
+  // archived, so the board keeps GHL's numbers. Brought back if the deal turns up again.
+  let dealsClosed = 0;
+  if (plan.has_deals) {
+    const ids = plan.quotes.filter((q) => isDealQuote(q.source_id)).map((q) => q.source_id);
+    const { data, error } = await admin.rpc("import_cf_ghl", { p_company: companyId, p_kind: "close_deals", p_rows: ids });
+    if (error) throw dbError(error);
+    dealsClosed = Number((data as { closed?: number } | null)?.closed ?? 0);
+  }
+  return { clients: clients.tally, quotes: quotes.tally, deals: { ...deals.tally, closed: dealsClosed }, jobs: jobs.tally, requests: { ...requests.tally, closed }, problems };
 }
 
 cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
@@ -203,9 +224,9 @@ cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
   const started = Date.now();
   const { plan, known } = await planFor(c.env, companyId, files);
   const summary = summarizeCfGhlPlan(plan, known);
-  const base = { files: Object.keys(files), missing, ignored, left_out: summary.left_out, mixed_status_quotes: summary.mixed_status_quotes };
+  const base = { files: Object.keys(files), missing, ignored, left_out: summary.left_out, mixed_status_quotes: summary.mixed_status_quotes, won_since_tracking: summary.won_since_tracking };
   if (dryRun) {
-    return c.json({ dry_run: true, ...base, clients: summary.clients, quotes: summary.quotes, jobs: summary.jobs, requests: summary.requests, problems: summary.problems });
+    return c.json({ dry_run: true, ...base, clients: summary.clients, quotes: summary.quotes, deals: summary.deals, jobs: summary.jobs, requests: summary.requests, problems: summary.problems });
   }
   const applied = await applyPlan(c.env, companyId, plan);
   const keyId = c.var.importKeyId;
@@ -213,7 +234,7 @@ cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
   return c.json({
     dry_run: false, ...base,
     clients: { ...applied.clients, linked: summary.clients.linked },
-    quotes: applied.quotes, jobs: applied.jobs, requests: applied.requests,
+    quotes: applied.quotes, deals: applied.deals, jobs: applied.jobs, requests: applied.requests,
     problems: [...summary.problems, ...applied.problems],
     seconds: Math.round((Date.now() - started) / 100) / 10,
   });

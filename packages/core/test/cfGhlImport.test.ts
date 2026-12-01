@@ -354,25 +354,95 @@ describe("GHL deals", () => {
     expect(without.problems.some((x) => x.includes("oEveHot"))).toBe(true);
   });
 
-  it("puts the person's latest open quote of the brand in Quote Sent for a deal there, and makes no request", () => {
+  it("makes every deal of a known pipeline a quote of its own: won approved, lost or abandoned lost, open in Quote Sent sent", () => {
     const p = plan();
-    expect(p.quotes.find((q) => q.source_id === "cf:est:P424:2026-09-22")?.pipeline_stage).toBe("quote_sent");
+    expect(p.quotes.find((q) => q.source_id === "ghl:deal:oDeeQuote")).toEqual({
+      source_id: "ghl:deal:oDeeQuote", client_source_id: "cf:P424", title: "Washing deal", status: "sent", cf_status: null, brand: "washing",
+      created_on: "2026-09-22", pipeline_stage: "quote_sent", lines: [{ name: "GoHighLevel deal", description: null, quantity: 1, unit_price: 700 }],
+    });
+    expect(p.quotes.find((q) => q.source_id === "ghl:deal:oAdaWon")).toMatchObject({ client_source_id: "cf:C424", status: "approved", created_on: "2025-06-01", pipeline_stage: null });
+    // A deal in Quote Sent is a quote, not a lead.
     expect(p.requests.some((r) => r.source_id === "ghl:opp:oDeeQuote")).toBe(false);
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([
+      { id: "oLost", contactId: "ghlFay", pipelineId: WASH, pipelineStageId: "72affd88-104a-4253-9353-ef7a6a05d4bd", status: "lost", monetaryValue: 300, createdAt: "2026-07-01T15:00:00.000Z", name: "  Fay   Newlead " },
+      { id: "oGone", contactId: "ghlFay", pipelineId: LIGHTS, pipelineStageId: "6f5025cd-1ac7-41e9-bc46-b55e6e36b3a1", status: "abandoned", monetaryValue: 900, createdAt: "2026-07-02T15:00:00.000Z" },
+    ]);
+    const q = plan([], f).quotes;
+    expect(q.find((x) => x.source_id === "ghl:deal:oLost")).toMatchObject({ status: "lost", title: "Fay Newlead", brand: "washing" });
+    expect(q.find((x) => x.source_id === "ghl:deal:oGone")).toMatchObject({ status: "lost", title: "Christmas lights deal", brand: "lights" });
   });
 
-  it("leaves won, lost and abandoned deals as history, and skipped contacts' deals out", () => {
+  it("dates a deal by the day GHL made it, in the business's time zone", () => {
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([
+      // 12:30 am UTC on June 1 is still May 31 in Georgia; 4:30 am UTC is June 1 there.
+      { id: "oMay", contactId: "ghlFay", pipelineId: WASH, status: "won", monetaryValue: 100, createdAt: "2026-06-01T00:30:00.000Z" },
+      { id: "oJune", contactId: "ghlFay", pipelineId: WASH, status: "won", monetaryValue: 200, createdAt: "2026-06-01T04:30:00.000Z" },
+      // A lead made just after midnight UTC, too.
+      { id: "oLead", contactId: "ghlFay", pipelineId: WASH, pipelineStageId: "83ffaae9-d5c3-4177-8e14-ea6d68530610", status: "open", createdAt: "2026-11-21T02:00:00.000Z" },
+    ]);
+    const p = plan([], f);
+    expect(p.quotes.find((q) => q.source_id === "ghl:deal:oMay")?.created_on).toBe("2026-05-31");
+    expect(p.quotes.find((q) => q.source_id === "ghl:deal:oJune")?.created_on).toBe("2026-06-01");
+    expect(p.requests.find((r) => r.source_id === "ghl:opp:oLead")?.created_on).toBe("2026-11-20");
+    // In another business's time zone, the same instant is another day.
+    const utc = planCfGhlImport(f, { today: "2026-11-30", timeZone: "UTC" });
+    expect(utc.quotes.find((q) => q.source_id === "ghl:deal:oMay")?.created_on).toBe("2026-06-01");
+  });
+
+  it("brings a deal with no value in at $0, saying nothing about it", () => {
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([{ id: "oNone", contactId: "ghlFay", pipelineId: WASH, status: "won", monetaryValue: null, createdAt: "2026-08-01T15:00:00.000Z" }]);
+    const p = plan([], f);
+    expect(p.quotes.find((q) => q.source_id === "ghl:deal:oNone")?.lines).toEqual([{ name: "GoHighLevel deal", description: null, quantity: 1, unit_price: 0 }]);
+    expect(p.problems.some((x) => x.includes("oNone"))).toBe(false);
+  });
+
+  it("leaves out a deal in a pipeline it doesn't know, or whose person isn't brought in", () => {
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([
+      { id: "oOther", contactId: "ghlFay", pipelineId: "someOtherPipeline", status: "won", monetaryValue: 50, createdAt: "2026-08-01T15:00:00.000Z" },
+      { id: "oNobody", contactId: "ghlNobody", pipelineId: WASH, status: "won", monetaryValue: 50, createdAt: "2026-08-01T15:00:00.000Z" },
+      { id: "oTestWon", contactId: "ghlTest", pipelineId: WASH, status: "won", monetaryValue: 50, createdAt: "2026-08-01T15:00:00.000Z" },
+      { id: "oNoContact", pipelineId: WASH, status: "won", monetaryValue: 50, createdAt: "2026-08-01T15:00:00.000Z" },
+    ]);
+    const p = plan([], f);
+    expect(p.quotes.some((q) => q.source_id.startsWith("ghl:deal:"))).toBe(false);
+    expect(p.left_out.deals_without_a_client).toBe(3);
+    expect(p.problems.filter((x) => x.includes("oOther"))).toEqual(["GHL deal oOther is in a pipeline this doesn't know, so it was left out"]);
+  });
+
+  it("leaves a deal open in a stage past Quote Sent out, and counts it", () => {
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([{ id: "oDone", contactId: "ghlFay", pipelineId: LIGHTS, pipelineStageId: "5397a4f7-1e15-4586-bc3b-bfb2a96357a4", status: "open", monetaryValue: 80, createdAt: "2026-08-01T15:00:00.000Z" }]);
+    const p = plan([], f);
+    expect(p.quotes.some((q) => q.source_id === "ghl:deal:oDone")).toBe(false);
+    expect(p.requests).toEqual([]);
+    expect(p.left_out.open_deals_past_quote_sent).toBe(1);
+  });
+
+  it("no longer marks a CF estimate as in Quote Sent: the deal stands for itself", () => {
     const p = plan();
-    expect(p.left_out.closed_deals).toBe(1);
-    expect(p.requests.some((r) => r.source_id === "ghl:opp:oTest" || r.source_id === "ghl:opp:oAdaWon")).toBe(false);
+    expect(p.quotes.find((q) => q.source_id === "cf:est:P424:2026-09-22")?.pipeline_stage).toBeNull();
+    expect(p.quotes.filter((q) => q.source_id.startsWith("cf:est:")).every((q) => q.pipeline_stage === null)).toBe(true);
+    expect(p.problems.some((x) => x.includes("has no open estimate"))).toBe(false);
+  });
+
+  it("leaves skipped contacts' deals out, counted", () => {
+    const p = plan();
+    expect(p.left_out.deals_without_a_client).toBe(1);
+    expect(p.requests.some((r) => r.source_id === "ghl:opp:oTest") || p.quotes.some((q) => q.source_id === "ghl:deal:oTest")).toBe(false);
     expect(p.has_deals).toBe(true);
   });
 
-  it("makes no request for a lead whose person already has an open quote in that brand", () => {
+  it("makes a lead a request even when the person already has an open quote in that brand", () => {
     const f = files();
-    f["ghl-opportunities.json"] = JSON.stringify([{ id: "oAdaLead", contactId: "ghlAda", pipelineId: WASH, pipelineStageId: "83ffaae9-d5c3-4177-8e14-ea6d68530610", status: "open" }]);
+    f["ghl-opportunities.json"] = JSON.stringify([{ id: "oAdaLead", contactId: "ghlAda", pipelineId: WASH, pipelineStageId: "83ffaae9-d5c3-4177-8e14-ea6d68530610", status: "open", createdAt: "2026-11-25T15:00:00.000Z" }]);
     const p = plan([], f);
-    expect(p.requests).toEqual([]);
-    expect(p.left_out.deals_with_a_quote).toBe(1);
+    // Ada has CF's pending Roof Cleaning estimate from Nov 2; her new lead still shows as a lead.
+    expect(p.quotes.some((q) => q.source_id === "cf:est:C424:2026-11-02" && q.status === "sent")).toBe(true);
+    expect(p.requests).toEqual([expect.objectContaining({ source_id: "ghl:opp:oAdaLead", client_source_id: "cf:C424", stage: "inbound", created_on: "2026-11-25" })]);
   });
 
   it("closes no lead when the deals came without the contacts: none of them would have a person", () => {
@@ -417,9 +487,29 @@ describe("summary", () => {
     const p = plan([{ id: "app-ada", phone: null, email: null, custom_fields: { source_id: "cf:C424" } }, { id: "app-ben", phone: "404-555-0103", email: null, custom_fields: {} }]);
     const s = summarizeCfGhlPlan(p, new Set(["cf:est:C424:2025-05-01", "cf:job:C424:2025-06-03"]));
     expect(s.clients).toEqual({ new: p.clients.length - 2, updated: 1, linked: 1 });
-    expect(s.quotes).toEqual({ new: p.quotes.length - 1, updated: 1 });
+    const fromCf = p.quotes.filter((q) => q.source_id.startsWith("cf:est:")).length;
+    expect(s.quotes).toEqual({ new: fromCf - 1, updated: 1 });
+    expect(s.deals).toEqual({ new: p.quotes.length - fromCf, updated: 0 });
     expect(s.jobs).toEqual({ new: 2, updated: 1 });
     expect(s.requests.new).toBe(p.requests.length);
+  });
+
+  it("adds up GHL's won deals since June 1 per brand, from the deals alone", () => {
+    const f = files();
+    f["ghl-opportunities.json"] = JSON.stringify([
+      { id: "w1", contactId: "ghlFay", pipelineId: WASH, status: "won", monetaryValue: 1000.1, createdAt: "2026-06-01T04:30:00.000Z" },
+      { id: "w2", contactId: "ghlAda", pipelineId: WASH, status: "won", monetaryValue: 250.25, createdAt: "2026-11-01T15:00:00.000Z" },
+      { id: "w3", contactId: "ghlDee", pipelineId: WASH, status: "won", monetaryValue: null, createdAt: "2026-09-01T15:00:00.000Z" },
+      // Before June 1 in Georgia (May 31, 11:30 pm), lost, or open: not counted.
+      { id: "w4", contactId: "ghlFay", pipelineId: WASH, status: "won", monetaryValue: 999, createdAt: "2026-06-01T03:30:00.000Z" },
+      { id: "w5", contactId: "ghlFay", pipelineId: WASH, status: "lost", monetaryValue: 999, createdAt: "2026-07-01T15:00:00.000Z" },
+      { id: "w6", contactId: "ghlFay", pipelineId: WASH, pipelineStageId: "7d96d794-d78d-4c40-83f7-2482ed2d3442", status: "open", monetaryValue: 999, createdAt: "2026-07-01T15:00:00.000Z" },
+      { id: "l1", contactId: "ghlEve", pipelineId: LIGHTS, status: "won", monetaryValue: 1500, createdAt: "2026-10-15T15:00:00.000Z" },
+      { id: "l2", contactId: "ghlFay", pipelineId: LIGHTS, status: "won", monetaryValue: 87.5, createdAt: "2026-11-02T15:00:00.000Z" },
+    ]);
+    const p = plan([], f);
+    // Ada's CF estimates (one approved, one still out) aren't in it: only the deals are.
+    expect(summarizeCfGhlPlan(p).won_since_tracking).toEqual({ washing: { deals: 3, value: 1250.35 }, lights: { deals: 2, value: 1587.5 } });
   });
 
   it("is the same plan from the same files", () => {

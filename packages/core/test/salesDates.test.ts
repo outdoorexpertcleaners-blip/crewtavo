@@ -3,13 +3,16 @@ import { resolveRange } from "../src/reports";
 import {
   BEFORE_TRACKING,
   cardDate,
+  countsAsSale,
   doneOn,
   inListRange,
+  isDealQuote,
   isListRangeKey,
   jobBrand,
   leadDate,
   LIST_RANGES,
   listRange,
+  NOT_A_DEAL_QUOTE,
   pastClients,
   splitByRange,
   trackedSource,
@@ -247,5 +250,39 @@ describe("the date a lead source goes by", () => {
     expect(leadDate(null, null)).toBeNull();
     // For a client: their first lead.
     expect(leadDate([ghlLead, { created_at: "2025-03-01T15:00:00.000Z" }], cfClient)).toBe("2025-03-01T15:00:00.000Z");
+  });
+});
+
+describe("which quotes are sales", () => {
+  // Midnight starting June 1, 2026 in New York is 4 am UTC (daylight time).
+  const est = (at: string, sent: string | null = at) => ({ source_id: "cf:est:C424:2026-06-01", created_at: at, sent_at: sent });
+
+  it("leaves out Customer Factor's estimates from June 1 on, in the business's time zone", () => {
+    expect(countsAsSale(est("2026-06-01T03:59:59.000Z"), NY)).toBe(true);
+    expect(countsAsSale(est("2026-06-01T04:00:00.000Z"), NY)).toBe(false);
+    expect(countsAsSale(est("2026-11-02T16:00:00.000Z"), NY)).toBe(false);
+    // By the day it was sent, else the day it was started.
+    expect(countsAsSale(est("2026-07-01T16:00:00.000Z", "2026-05-30T16:00:00.000Z"), NY)).toBe(true);
+    expect(countsAsSale(est("2026-05-30T16:00:00.000Z", null), NY)).toBe(true);
+    expect(countsAsSale(est("2026-06-02T16:00:00.000Z", null), NY)).toBe(false);
+    // New York by default.
+    expect(countsAsSale(est("2026-06-01T03:59:59.000Z"))).toBe(true);
+    // Another zone's midnight.
+    expect(countsAsSale(est("2026-06-01T03:59:59.000Z"), "UTC")).toBe(false);
+  });
+
+  it("counts everything else: the deals, the app's own quotes and other imports' quotes", () => {
+    expect(countsAsSale({ source_id: "ghl:deal:o1", created_at: "2026-11-02T16:00:00.000Z", sent_at: "2026-11-02T16:00:00.000Z" }, NY)).toBe(true);
+    expect(countsAsSale({ source_id: null, created_at: "2026-11-02T16:00:00.000Z", sent_at: null }, NY)).toBe(true);
+    expect(countsAsSale({ created_at: "2026-11-02T16:00:00.000Z" }, NY)).toBe(true);
+    expect(countsAsSale({ source_id: "jobber:123", created_at: "2026-11-02T16:00:00.000Z" }, NY)).toBe(true);
+  });
+
+  it("tells a deal's quote by its source ID", () => {
+    expect(isDealQuote("ghl:deal:o1")).toBe(true);
+    expect(isDealQuote("ghl:opp:o1")).toBe(false);
+    expect(isDealQuote("cf:est:C1:2026-06-01")).toBe(false);
+    expect(isDealQuote(null)).toBe(false);
+    expect(NOT_A_DEAL_QUOTE).toBe('source_id.is.null,source_id.not.like."ghl:deal:*"');
   });
 });

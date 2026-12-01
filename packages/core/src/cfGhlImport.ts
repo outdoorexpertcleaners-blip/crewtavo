@@ -45,9 +45,19 @@
  *   - CF's estimate lines for one person on one day are one quote: Pending → sent, Accepted → approved,
  *     Declined or Closed → lost, Open or nothing → draft. Its brand follows its lines (lights when one
  *     is a lighting job).
- *   - A GHL deal that's open in a lead stage, for someone with no open quote in that brand, is a
- *     request in that stage; one open in Quote Sent marks that person's latest open quote of the brand
- *     as in Quote Sent. Won, lost and abandoned deals are history CF already has.
+ *   - GoHighLevel's deals are the sales record (the business's own words: "The data is clean in
+ *     GoHighLevel. I really just wanted to match it."). Each deal of a known pipeline whose person
+ *     came in is a "deal quote" (source ID "ghl:deal:<deal id>"): the deal's name as its title, its
+ *     pipeline's brand, and one line worth the deal's value ($0 when it has none). Won → approved;
+ *     lost or abandoned → lost; open in Quote Sent → sent. Its started, sent and approved days are
+ *     all the day GHL made the deal (createdAt, in the business's time zone), as GHL's own date filter
+ *     goes by that day, so the sales board's won column adds up to GHL's won deals. A deal open in a
+ *     lead stage is a request in that stage instead (source ID "ghl:opp:<deal id>"), whatever quotes
+ *     the person has; one open in a stage past Quote Sent (Closed-Won, say, but not marked won) is
+ *     left out and counted. A deal's quote whose deal isn't in tonight's plan any more (deleted in
+ *     GHL, its contact now a test, or open again at a lead stage) is archived by the import, so the
+ *     numbers keep following GHL (import_cf_ghl's close_deals). CF's estimates still come in as quotes too, but from June 1, 2026 they're
+ *     the same sales again, so the sales numbers leave those out (salesDates.ts countsAsSale).
  *   - GHL contacts tagged delete-me or test contact are left out; one that texted STOP or is on Do
  *     Not Disturb comes in opted out of texts, and one unsubscribed from email (Do Not Disturb for
  *     everything or for email, or an unsubscribe tag) opted out of marketing email.
@@ -61,6 +71,8 @@ import { PIPELINE_STAGES, isLeadStage, type Brand, type LeadStage, type Pipeline
 import { phoneE164 } from "./phone";
 import { proposalBrand } from "./proposal";
 import { phoneMatchKey } from "./recipients";
+import { BUSINESS_TIME_ZONE, DEAL_QUOTE_PREFIX, TRACKING_STARTED } from "./salesDates";
+import { localDate } from "./time";
 
 // ---------------------------------------------------------------------------------------------
 // The business's GHL setup
@@ -89,6 +101,9 @@ export const GHL_KNOWN_STAGES: Readonly<Record<string, string>> = {
 
 /** GHL's "Customer Factor ID" contact field. */
 export const GHL_CF_ID_FIELD = "6pTaFTjVk9q8oj8FJi9v";
+
+/** The one line a GHL deal's quote has, worth the deal's value. */
+export const DEAL_LINE = "GoHighLevel deal";
 
 /** Contacts tagged these are tests or on their way out of GHL: they don't come in. */
 const SKIP_TAGS = ["delete-me", "test contact"];
@@ -280,11 +295,13 @@ export interface PlanClient {
 }
 
 export interface PlanQuote {
+  /** "cf:est:<CF ID>:<day>" for a CF estimate, "ghl:deal:<deal id>" for a GHL deal. */
   source_id: string;
   client_source_id: string;
   title: string;
   status: CfQuoteStatus;
-  cf_status: string;
+  /** CF's own word for the estimate's status; null for a GHL deal. */
+  cf_status: string | null;
   brand: Brand;
   created_on: string;
   pipeline_stage: PipelineStage | null;
@@ -316,15 +333,17 @@ export interface CfGhlPlan {
   quotes: PlanQuote[];
   jobs: PlanJob[];
   requests: PlanRequest[];
-  /** Whether GHL's deals came, so a request whose deal is no longer open can be closed. */
+  /** Whether GHL's deals came, so a request whose deal is no longer open, or a deal's quote GHL no longer has, can be closed. */
   has_deals: boolean;
   /** What isn't brought in, counted. */
   left_out: {
     on_hold_job_rows: number;
     upcoming_job_rows: number;
     skipped_contacts: number;
-    closed_deals: number;
-    deals_with_a_quote: number;
+    /** GHL deals whose person isn't brought in (a test or delete-me contact, or none at all). */
+    deals_without_a_client: number;
+    /** GHL deals still open in a stage past Quote Sent (Closed-Won, Closed-Lost, Job Completed) but not marked won or lost there. */
+    open_deals_past_quote_sent: number;
     rows_without_an_id: number;
   };
   /** Quotes made from estimate lines of one day whose CF statuses differ: each is as the furthest along of them. */
@@ -339,6 +358,8 @@ export interface CfGhlOptions {
   priceList?: readonly string[];
   /** Today where the business is (YYYY-MM-DD): jobs after it are upcoming. */
   today: string;
+  /** The business's time zone, for the day a GHL deal or lead was made (America/New_York when not given). */
+  timeZone?: string;
 }
 
 interface CfPerson {
@@ -379,7 +400,8 @@ function personCells(headers: readonly string[], row: readonly string[]): Record
 /** Builds the plan from the night's files. Pure: the same files and clients give the same plan. */
 export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhlPlan {
   const problems: string[] = [];
-  const leftOut = { on_hold_job_rows: 0, upcoming_job_rows: 0, skipped_contacts: 0, closed_deals: 0, deals_with_a_quote: 0, rows_without_an_id: 0 };
+  const leftOut = { on_hold_job_rows: 0, upcoming_job_rows: 0, skipped_contacts: 0, deals_without_a_client: 0, open_deals_past_quote_sent: 0, rows_without_an_id: 0 };
+  const tz = options.timeZone || BUSINESS_TIME_ZONE;
   const priceList = new Map((options.priceList ?? []).map((n) => [tidy(n).toLowerCase(), tidy(n)]));
 
   // ---- CF people -----------------------------------------------------------------------------
@@ -676,14 +698,16 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
   });
 
   // ---- GHL deals -----------------------------------------------------------------------------
+  // The day GHL made a deal or lead, where the business is (createdAt is UTC: 2 am UTC is still the day before in Georgia).
+  const dealDay = (at: string | null | undefined): string | null => {
+    const t = Date.parse(at ?? "");
+    return Number.isFinite(t) ? localDate(new Date(t), tz) : null;
+  };
   const requests: PlanRequest[] = [];
-  const openQuotes = (client: string, brand: Brand) =>
-    quotes.filter((q) => q.client_source_id === client && q.brand === brand && (q.status === "sent" || q.status === "draft")).sort((a, b) => b.created_on.localeCompare(a.created_on));
   for (const d of deals) {
     const client = d.contactId ? contactClient.get(d.contactId) : undefined;
-    if (!client) continue;
-    if (d.status !== "open") {
-      leftOut.closed_deals++;
+    if (!client) {
+      leftOut.deals_without_a_client++;
       continue;
     }
     const brand = (d.pipelineId && GHL_PIPELINES[d.pipelineId]) || null;
@@ -691,35 +715,60 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
       problems.push(`GHL deal ${d.id} is in a pipeline this doesn't know, so it was left out`);
       continue;
     }
-    const stageName = (d.pipelineStageId && stageNames.get(d.pipelineStageId)) || "";
-    const stage = PIPELINE_STAGES.find((s) => s.label.toLowerCase() === stageName.toLowerCase())?.key ?? null;
-    if (!stage) {
-      problems.push(`GHL deal ${d.id} is in a stage this doesn't know (${d.pipelineStageId ?? "none"}), so it was left out`);
+    const day = dealDay(d.createdAt);
+    const value = typeof d.monetaryValue === "number" && Number.isFinite(d.monetaryValue) ? Math.round(d.monetaryValue * 100) / 100 : 0;
+    const status = lower(d.status);
+    let quoteStatus: CfQuoteStatus | null = null;
+    let stage: PipelineStage | null = null;
+    let stageName = "";
+    if (status === "won") quoteStatus = "approved";
+    else if (status === "lost" || status === "abandoned") quoteStatus = "lost";
+    else if (status === "open") {
+      stageName = (d.pipelineStageId && stageNames.get(d.pipelineStageId)) || "";
+      stage = PIPELINE_STAGES.find((s) => s.label.toLowerCase() === stageName.toLowerCase())?.key ?? null;
+      if (!stage) {
+        problems.push(`GHL deal ${d.id} is in a stage this doesn't know (${d.pipelineStageId ?? "none"}), so it was left out`);
+        continue;
+      }
+      if (stage === "quote_sent") quoteStatus = "sent";
+      else if (!isLeadStage(stage)) {
+        leftOut.open_deals_past_quote_sent++;
+        continue;
+      }
+    } else {
+      problems.push(`GHL deal ${d.id} has a status this doesn't know (${tidy(d.status) || "none"}), so it was left out`);
       continue;
     }
-    if (stage === "quote_sent") {
-      const latest = openQuotes(client, brand)[0];
-      if (latest) latest.pipeline_stage = "quote_sent";
-      else problems.push(`GHL deal ${d.id} is in Quote Sent, but ${client.replace(/^cf:/, "")} has no open estimate for it in Customer Factor`);
+
+    if (quoteStatus) {
+      if (!day) {
+        problems.push(`GHL deal ${d.id} has no date it was made, so it was left out`);
+        continue;
+      }
+      quotes.push({
+        source_id: `${DEAL_QUOTE_PREFIX}${d.id}`,
+        client_source_id: client,
+        title: tidy(d.name).slice(0, 200) || (brand === "lights" ? "Christmas lights deal" : "Washing deal"),
+        status: quoteStatus,
+        cf_status: null,
+        brand,
+        created_on: day,
+        pipeline_stage: quoteStatus === "sent" ? "quote_sent" : null,
+        lines: [{ name: DEAL_LINE, description: null, quantity: 1, unit_price: value }],
+      });
       continue;
     }
-    if (!isLeadStage(stage)) {
-      leftOut.closed_deals++;
-      continue;
-    }
-    if (openQuotes(client, brand).length) {
-      leftOut.deals_with_a_quote++;
-      continue;
-    }
-    const value = typeof d.monetaryValue === "number" && d.monetaryValue > 0 ? `, worth $${d.monetaryValue.toFixed(2)}` : "";
+
+    // Open in a lead stage: a lead (a request) in that stage, as GHL has it.
+    const worth = value > 0 ? `, worth $${value.toFixed(2)}` : "";
     requests.push({
       source_id: `ghl:opp:${d.id}`,
       client_source_id: client,
       title: brand === "lights" ? "Christmas lights lead" : "Washing lead",
-      details: `From GoHighLevel: ${stageName}${tidy(d.source) ? `, from ${tidy(d.source)}` : ""}${value}.`,
+      details: `From GoHighLevel: ${stageName}${tidy(d.source) ? `, from ${tidy(d.source)}` : ""}${worth}.`,
       brand,
-      stage,
-      created_on: /^\d{4}-\d{2}-\d{2}/.test(d.createdAt ?? "") ? d.createdAt!.slice(0, 10) : null,
+      stage: stage as LeadStage,
+      created_on: day,
     });
   }
 
@@ -802,7 +851,16 @@ function matchExisting(plan: PlanClient[], existing: readonly CfGhlExistingClien
 
 export interface CfGhlSummary {
   clients: { new: number; updated: number; linked: number };
+  /** Quotes from Customer Factor's estimates. */
   quotes: { new: number; updated: number };
+  /** Quotes from GoHighLevel's deals. */
+  deals: { new: number; updated: number };
+  /**
+   * GHL's won deals made on or after June 1, 2026, per brand: how many and what they're worth. The
+   * sales board's Closed-Won column for "Since June 1, 2026" shows the same, so it can be checked
+   * against GoHighLevel's own numbers.
+   */
+  won_since_tracking: Record<Brand, { deals: number; value: number }>;
   jobs: { new: number; updated: number };
   requests: { new: number; updated: number };
   left_out: CfGhlPlan["left_out"];
@@ -816,19 +874,33 @@ export function summarizeCfGhlPlan(plan: CfGhlPlan, known: ReadonlySet<string> =
     const updated = list.filter((x) => known.has(x.source_id)).length;
     return { new: list.length - updated, updated };
   };
+  const deals = plan.quotes.filter((q) => q.source_id.startsWith(DEAL_QUOTE_PREFIX));
   return {
     clients: {
       new: plan.clients.filter((c) => !c.id).length,
       updated: plan.clients.filter((c) => c.id && c.owned).length,
       linked: plan.clients.filter((c) => c.id && !c.owned).length,
     },
-    quotes: split(plan.quotes),
+    quotes: split(plan.quotes.filter((q) => !q.source_id.startsWith(DEAL_QUOTE_PREFIX))),
+    deals: split(deals),
+    won_since_tracking: wonSinceTracking(deals),
     jobs: split(plan.jobs),
     requests: split(plan.requests),
     left_out: plan.left_out,
     mixed_status_quotes: plan.mixed_status_quotes,
     problems: plan.problems,
   };
+}
+
+/** The won deals made on or after TRACKING_STARTED, per brand: how many, and their value to the cent. */
+export function wonSinceTracking(quotes: readonly PlanQuote[]): Record<Brand, { deals: number; value: number }> {
+  const out: Record<Brand, { deals: number; value: number }> = { washing: { deals: 0, value: 0 }, lights: { deals: 0, value: 0 } };
+  for (const q of quotes) {
+    if (!q.source_id.startsWith(DEAL_QUOTE_PREFIX) || q.status !== "approved" || q.created_on < TRACKING_STARTED) continue;
+    out[q.brand].deals++;
+    out[q.brand].value = Math.round((out[q.brand].value + q.lines.reduce((s, l) => s + l.quantity * l.unit_price, 0)) * 100) / 100;
+  }
+  return out;
 }
 
 /** Which of the night's files a file is, by its name (a folder's path in front of it is fine). Null for any other file. */

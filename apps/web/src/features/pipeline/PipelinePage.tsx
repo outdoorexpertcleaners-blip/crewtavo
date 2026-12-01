@@ -16,10 +16,19 @@
  * ("Old quotes, no answer"). Two read-only columns follow Closed-Won, about history rather than the
  * range: Repeat clients and Rebook (core salesDates.ts pastClients). The board scrolls sideways
  * every way a person might try (boardScroll.ts).
+ *
+ * The numbers match GoHighLevel's: its deals come in every night as quotes of their own (core
+ * cfGhlImport.ts, "deal quotes"), dated the day each deal was made, so for "Since June 1, 2026" the
+ * Closed-Won column adds up to GoHighLevel's won deals, and the header's "won" is that column's
+ * total. Customer Factor's estimates from June 1 on are the same sales again, so they're left off the
+ * board (core salesDates.ts countsAsSale); the app's own quotes are on it as always. Cards brought in
+ * from Customer Factor or GoHighLevel are history: they can't be dragged (the database would refuse
+ * the change anyway: only the nightly import changes how they stand), and a deal's card opens its
+ * client, as a deal isn't a quote to open.
  */
 import type { Json } from "@crewtavo/core/database";
 import { PIPELINE_STAGES, isLeadStage, quoteBrand, quoteStage, requestBrand, requestStage, type Brand, type PipelineStage } from "@crewtavo/core/pipeline";
-import { cardDate, doneOn, pastClients, splitByRange, type ClientQuote, type DoneJob, type ListRange, type PastClient } from "@crewtavo/core/salesDates";
+import { cardDate, countsAsSale, doneOn, isDealQuote, pastClients, splitByRange, type ClientQuote, type DoneJob, type ListRange, type PastClient } from "@crewtavo/core/salesDates";
 import { localDate } from "@crewtavo/core/time";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type DragEvent } from "react";
@@ -64,10 +73,24 @@ interface Card {
   brand: Brand;
   /** Where the lead came from (the client's lead source), as GoHighLevel's cards show it. */
   source: string | null;
+  /** Brought in from Customer Factor or GoHighLevel: history that can't be moved on the board. */
+  history: boolean;
+  /** A GoHighLevel deal (core cfGhlImport.ts): its card opens the client (`clientId`). */
+  deal: boolean;
+  clientId: string | null;
 }
 type ColumnKey = PipelineStage;
 
 const PICK_ON_QUOTE = "Open the quote to pick the option they chose.";
+
+/** Where a card opens: a lead its request, a quote its page, a GoHighLevel deal its client. */
+export function cardLink(card: Pick<Card, "kind" | "id" | "deal" | "clientId">): string {
+  if (card.kind === "request") return `/requests/${card.id}`;
+  return card.deal && card.clientId ? `/clients/${card.clientId}` : `/quotes/${card.id}`;
+}
+
+/** Whether a quote was brought in from Customer Factor or GoHighLevel (its source_id "cf:…" or "ghl:…"). */
+export const isImportedQuote = (sourceId: string | null | undefined) => Boolean(sourceId?.startsWith("cf:") || sourceId?.startsWith("ghl:"));
 
 /**
  * Why a card dropped on a column can't move there from the board, or null when it can: a quote that
@@ -126,7 +149,7 @@ export function agoText(days: number): string {
   return months ? `${y}, ${months === 1 ? "1 month" : `${months} months`} ago` : `${y} ago`;
 }
 /** The quotes the board reads, with what a card needs. */
-const QUOTE_FIELDS = "id, number, title, status, brand, total, tax_rate, discount_amount, promo:promo_codes(kind, value), created_at, updated_at, sent_at, approved_at, converted_at, source_id, client:clients(display_name, email, phone, lead_source), options:quote_options!quote_options_quote_fkey(id), option:quote_options!quotes_option_fkey(name, tier), services:quote_line_items(name), request:requests(stage), jobs:jobs!jobs_company_id_quote_id_fkey(status, visits(completed_at, status))";
+const QUOTE_FIELDS = "id, client_id, number, title, status, brand, total, tax_rate, discount_amount, promo:promo_codes(kind, value), created_at, updated_at, sent_at, approved_at, converted_at, source_id, client:clients(display_name, email, phone, lead_source), options:quote_options!quote_options_quote_fkey(id), option:quote_options!quotes_option_fkey(name, tier), services:quote_line_items(name), request:requests(stage), jobs:jobs!jobs_company_id_quote_id_fkey(status, visits(completed_at, status))";
 
 /**
  * The lost quotes worth reading for a range: a quick filter that keeps every one that might be dated
@@ -187,13 +210,14 @@ export function PipelinePage() {
         everyRow(() => (closed ? quotes().eq("status", "lost").or(closed) : quotes().eq("status", "lost"))),
       ]);
       // Quotes that offer options are worth their cheapest option until they're signed.
-      const all = await withOptionLines([...waiting, ...signed, ...converted, ...lost]);
+      // Only the quotes that are sales: CF's estimates from June 1 on are GoHighLevel's deals again.
+      const all = (await withOptionLines([...waiting, ...signed, ...converted, ...lost])).filter((x) => countsAsSale(x, tz));
       const cards: Card[] = [];
       for (const x of requests) {
         const stage = requestStage(x);
         if (!stage) continue;
         const date = cardDate({ kind: "request", stage, created_at: x.created_at, updated_at: x.updated_at });
-        cards.push({ kind: "request", id: x.id, status: x.status, number: x.number, title: x.title, client: x.client?.display_name ?? "", email: x.client?.email ?? null, phone: x.client?.phone ?? null, value: null, from: false, ...date, options: 0, option: null, stage, brand: requestBrand(x), source: x.client?.lead_source || REQUEST_SOURCE[x.source] || null });
+        cards.push({ kind: "request", id: x.id, status: x.status, number: x.number, title: x.title, client: x.client?.display_name ?? "", email: x.client?.email ?? null, phone: x.client?.phone ?? null, value: null, from: false, ...date, options: 0, option: null, stage, brand: requestBrand(x), source: x.client?.lead_source || REQUEST_SOURCE[x.source] || null, history: false, deal: false, clientId: null });
       }
       for (const x of all) {
         const job = x.jobs[0];
@@ -201,7 +225,7 @@ export function PipelinePage() {
         if (!stage) continue;
         const price = listPrice(x);
         const date = cardDate({ kind: "quote", stage, created_at: x.created_at, updated_at: x.updated_at, sent_at: x.sent_at, approved_at: x.approved_at, converted_at: x.converted_at, source_id: x.source_id, done_at: lastDone(job?.visits) });
-        cards.push({ kind: "quote", id: x.id, status: x.status, number: x.number, title: x.title, client: x.client?.display_name ?? "", email: x.client?.email ?? null, phone: x.client?.phone ?? null, value: price.amount, from: price.from, ...date, options: x.options.length, option: x.option, stage, brand: quoteBrand({ brand: x.brand, lines: x.services }), source: x.client?.lead_source || null });
+        cards.push({ kind: "quote", id: x.id, status: x.status, number: x.number, title: x.title, client: x.client?.display_name ?? "", email: x.client?.email ?? null, phone: x.client?.phone ?? null, value: price.amount, from: price.from, ...date, options: x.options.length, option: x.option, stage, brand: quoteBrand({ brand: x.brand, lines: x.services }), source: x.client?.lead_source || null, history: isImportedQuote(x.source_id), deal: isDealQuote(x.source_id), clientId: x.client_id });
       }
       return { cards };
     },
@@ -215,7 +239,7 @@ export function PipelinePage() {
       const db = supabase();
       const [jobs, quotes, requests] = await Promise.all([
         everyRow(() => db.from("jobs").select("id, client_id, title, status, created_at, client:clients(display_name, status), lines:job_line_items(name, quantity, unit_price), visits(completed_at)").eq("company_id", company.id).neq("status", "archived").eq("visits.status", "completed")),
-        everyRow(() => db.from("quotes").select("id, client_id, status, created_at, sent_at, approved_at").eq("company_id", company.id).eq("is_template", false).neq("status", "archived").not("client_id", "is", null)),
+        everyRow(() => db.from("quotes").select("id, client_id, status, source_id, created_at, sent_at, approved_at").eq("company_id", company.id).eq("is_template", false).neq("status", "archived").not("client_id", "is", null)),
         everyRow(() => db.from("requests").select("id, client_id").eq("company_id", company.id).in("status", ["new", "assessment_scheduled", "assessment_complete"])),
       ]);
       const done: DoneJob[] = [];
@@ -229,7 +253,9 @@ export function PipelinePage() {
         const total = Math.round(j.lines.reduce((s, l) => s + Number(l.quantity) * Number(l.unit_price), 0) * 100) / 100;
         done.push({ clientId: j.client_id, client: j.client.display_name, jobId: j.id, title: j.title, doneOn: doneOn(j, tz), total, services: j.lines.map((l) => l.name) });
       }
-      const dated: ClientQuote[] = quotes.map((q) => ({ clientId: q.client_id!, on: localDate(new Date(q.approved_at ?? q.sent_at ?? q.created_at), tz), status: q.status }));
+      // As on the board: the deals count, CF's estimates from June 1 on (the same sales) don't. A won deal
+      // dated after someone's last job keeps them out of Rebook and Repeat until CF's job for it is done.
+      const dated: ClientQuote[] = quotes.filter((q) => countsAsSale(q, tz)).map((q) => ({ clientId: q.client_id!, on: localDate(new Date(q.approved_at ?? q.sent_at ?? q.created_at), tz), status: q.status }));
       return { done, quotes: dated, busy };
     },
   });
@@ -277,7 +303,7 @@ export function PipelinePage() {
   });
 
   const allowed = (card: Card, to: ColumnKey) => {
-    if (to === card.stage) return false;
+    if (to === card.stage || card.history) return false;
     if (to === "lost") return card.kind === "request" || OPEN_STATUSES.includes(card.status);
     if (card.kind === "request") return isLeadStage(to) || to === "quote_sent";
     if (card.status === "draft") return to === "quote_sent";
@@ -324,6 +350,9 @@ export function PipelinePage() {
   const open = cards.filter((c) => c.kind === "quote" && WAITING.includes(c.status));
   const openValue = open.reduce((s, c) => s + (c.value ?? 0), 0);
   const sum = (xs: Card[]) => xs.reduce((s, c) => s + (c.value ?? 0), 0);
+  // The header's "won" is the Closed-Won column's total, as GoHighLevel's is; the win rate also counts
+  // the quotes whose job is done (Job Completed), which were won too.
+  const wonColumn = columns.get("won")!.shown;
   const won = cards.filter((c) => c.stage === "won" || c.stage === "completed");
   const lost = cards.filter((c) => c.status === "lost");
   const winRate = won.length + lost.length ? Math.round((won.length / (won.length + lost.length)) * 100) : null;
@@ -350,7 +379,7 @@ export function PipelinePage() {
         <DateRangeSelect range={range} onChange={setRange} />
         {data.data && <span className="ghl-count">{plural(cards.length, "opportunity").replace("opportunitys", "opportunities")}</span>}
         <span className="grow" />
-        {data.data && <span className="muted small">{range.label}: open {formatMoney(openValue)} · won {formatMoney(sum(won))} · win rate {winRate === null ? "—" : `${winRate}%`}</span>}
+        {data.data && <span className="muted small">{range.label}: open {formatMoney(openValue)} · won {formatMoney(sum(wonColumn))} · win rate {winRate === null ? "—" : `${winRate}%`}</span>}
       </div>
       {data.error && <div className="card"><ErrorState error={data.error} onRetry={() => data.refetch()} /></div>}
       {data.isPending ? (
@@ -376,13 +405,15 @@ export function PipelinePage() {
                     return (
                       <Link
                         key={c.id}
-                        to={`/${c.kind === "quote" ? "quotes" : "requests"}/${c.id}`}
+                        to={cardLink(c)}
                         className="deal ghl-card"
                         data-won={c.status === "approved" || c.status === "converted" || undefined}
-                        draggable
+                        draggable={!c.history}
+                        title={c.history ? (c.deal ? "A GoHighLevel deal: change it in GoHighLevel" : "Customer Factor history: change it in Customer Factor") : undefined}
                         data-dragging={dragging?.id === c.id || undefined}
                         data-stale={(stale && age >= 7) || undefined}
                         onDragStart={(e) => {
+                          if (c.history) return void e.preventDefault();
                           e.dataTransfer.effectAllowed = "move";
                           e.dataTransfer.setData("text/plain", c.id);
                           setDragging(c);
@@ -403,7 +434,7 @@ export function PipelinePage() {
                         <span className="ghl-card-foot">
                           <span className="ghl-icons" aria-hidden="true"><Icon name="phone" size={13} /><Icon name="messages" size={13} /><Icon name="mail" size={13} /><Icon name="note" size={13} /></span>
                           <span className="small">
-                            {c.status === "changes_requested" ? <span className="text-danger strong">{statusText("quote", c.status)}</span> : c.kind === "request" ? "Lead" : `#${c.number}`}
+                            {c.status === "changes_requested" ? <span className="text-danger strong">{statusText("quote", c.status)}</span> : c.kind === "request" ? "Lead" : c.deal ? "GoHighLevel" : `#${c.number}`}
                             {c.status === "draft" && " · Draft"}
                             {brand === "all" && ` · ${BRAND_LABEL[c.brand]}`}
                             {" · "}<span title={age === 0 ? "Today" : `${age} days ago`} style={!stale ? undefined : age >= 14 ? { color: "var(--danger)", fontWeight: 600 } : age >= 7 ? { color: "var(--warning)", fontWeight: 600 } : undefined}>{c.word} {shortDay(c.at, tz, today)}</span>
@@ -422,7 +453,7 @@ export function PipelinePage() {
                         <ul className="board-older-list">
                           {older.slice(0, olderShown).map((c) => (
                             <li key={c.id}>
-                              <Link to={`/${c.kind === "quote" ? "quotes" : "requests"}/${c.id}`}>
+                              <Link to={cardLink(c)}>
                                 <strong className="ellipsis">{c.client || c.title}</strong>
                                 <span className="muted small">{c.value != null ? `${c.from ? "From " : ""}${formatMoney(c.value)} · ` : ""}{c.word} {shortDay(c.at, tz, today)}</span>
                               </Link>

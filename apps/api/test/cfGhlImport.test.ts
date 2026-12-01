@@ -56,7 +56,7 @@ function seed(role = "owner") {
   });
   world.db.rpc.import_cf_ghl = (args) => {
     imported.push({ kind: args.p_kind as string, rows: args.p_rows as Row[] });
-    if (args.p_kind === "close_requests") return { closed: 0 };
+    if (args.p_kind === "close_requests" || args.p_kind === "close_deals") return { closed: 0 };
     return (args.p_rows as Row[]).map((r, i) => ({ source_id: r.source_id, id: `${args.p_kind}-${i}`, new: true, changed: true }));
   };
 }
@@ -161,6 +161,25 @@ describe("an import", () => {
     expect(quotes[0]).not.toHaveProperty("client_source_id");
     // No GHL deals came, so no lead is closed for want of one.
     expect(imported.some((i) => i.kind === "close_requests")).toBe(false);
+    expect(imported.some((i) => i.kind === "close_deals")).toBe(false);
+  });
+
+  it("counts GoHighLevel's deals apart from Customer Factor's estimates, dated in the business's time zone", async () => {
+    const contacts = JSON.stringify([{ id: "ghlDee", contactName: "Dee P", phone: "+14045550105" }]);
+    const deals = JSON.stringify([
+      // 1 am UTC on June 2 is June 1 in Georgia: since tracking.
+      { id: "won1", contactId: "ghlDee", pipelineId: "Z0btjmoPFIpKK50u0LdK", status: "won", monetaryValue: 1234.5, createdAt: "2026-06-02T01:00:00.000Z" },
+      { id: "lost1", contactId: "ghlDee", pipelineId: "76ekPkjF8XzWkXiaWRZQ", status: "lost", monetaryValue: 99, createdAt: "2026-07-02T15:00:00.000Z" },
+    ]);
+    const withDeals = { ...FILES, "ghl-contacts.json": contacts, "ghl-opportunities.json": deals };
+    const dry = await (await post({ files: withDeals, dry_run: true })).json();
+    expect(dry).toMatchObject({ quotes: { new: 1, updated: 0 }, deals: { new: 2, updated: 0 }, won_since_tracking: { washing: { deals: 1, value: 1234.5 }, lights: { deals: 0, value: 0 } } });
+    expect(imported).toEqual([]);
+    const body = await (await post({ files: withDeals })).json();
+    expect(body).toMatchObject({ quotes: { new: 1 }, deals: { new: 2 } });
+    const calls = imported.filter((i) => i.kind === "quotes");
+    expect(calls.map((c) => c.rows.map((r) => r.source_id))).toEqual([["cf:est:P424:2026-09-22"], ["ghl:deal:won1", "ghl:deal:lost1"]]);
+    expect(calls[1]!.rows[0]).toMatchObject({ status: "approved", created_on: "2026-06-01", cf_status: null, lines: [{ name: "GoHighLevel deal", quantity: 1, unit_price: 1234.5 }] });
   });
 
   it("reports a row the database couldn't bring in, and carries on", async () => {
@@ -195,6 +214,23 @@ describe("an import", () => {
     expect(res.status).toBe(200);
     // With no contacts, no deal has a person: every open lead would look closed.
     expect(imported.some((i) => i.kind === "close_requests")).toBe(false);
+    expect(imported.some((i) => i.kind === "close_deals")).toBe(false);
+  });
+
+  it("names every deal brought in as a quote in one call, so the quotes of deals GHL no longer has are archived", async () => {
+    const contacts = [{ id: "ghl1", firstName: "Dee", lastName: "Example", phone: "+14045550171" }];
+    const deals = [
+      { id: "won1", contactId: "ghl1", pipelineId: "Z0btjmoPFIpKK50u0LdK", pipelineStageId: "x", status: "won", monetaryValue: 400, createdAt: "2026-07-01T15:00:00.000Z" },
+      { id: "lost1", contactId: "ghl1", pipelineId: "76ekPkjF8XzWkXiaWRZQ", pipelineStageId: "x", status: "lost", monetaryValue: 900, createdAt: "2026-08-01T15:00:00.000Z" },
+    ];
+    const res = await post({ files: { ...FILES, "ghl-contacts.json": JSON.stringify(contacts), "ghl-opportunities.json": JSON.stringify(deals) } });
+    expect(res.status).toBe(200);
+    const close = imported.filter((i) => i.kind === "close_deals");
+    expect(close).toHaveLength(1);
+    expect([...close[0]!.rows].sort()).toEqual(["ghl:deal:lost1", "ghl:deal:won1"]);
+    // After the deals themselves.
+    expect(imported.findIndex((i) => i.kind === "close_deals")).toBeGreaterThan(imported.findIndex((i) => i.kind === "quotes" && i.rows.some((r) => String(r.source_id).startsWith("ghl:deal:"))));
+    expect((await res.json()).deals.closed).toBe(0);
   });
 
   it("names every lead still open in one call, however many", async () => {

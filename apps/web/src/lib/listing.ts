@@ -1,5 +1,6 @@
 /** Helpers for list screens: status filter counts. */
 import { useQuery } from "@tanstack/react-query";
+import { NOT_A_DEAL_QUOTE } from "@crewtavo/core/salesDates";
 import { supabase } from "./api";
 
 type CountTable = "requests" | "quotes" | "jobs" | "invoices" | "campaigns" | "job_applicants";
@@ -38,6 +39,8 @@ export async function statusCount(table: CountTable, companyId: string, key: str
   if (statuses) q = q.in(column as "status", [...statuses]);
   // Quote templates have a tab of their own ("templates"), and no other tab counts them.
   if (table === "quotes") q = q.filter("is_template", "eq", key === "templates");
+  // GoHighLevel's deals aren't on the Quotes list (core salesDates.ts isDealQuote), so no tab counts them.
+  if (table === "quotes") q = q.or(NOT_A_DEAL_QUOTE);
   const { count } = await q;
   return count ?? 0;
 }

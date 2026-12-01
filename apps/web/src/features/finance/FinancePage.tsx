@@ -1,7 +1,8 @@
 /**
  * Finance: money in, money owed and profit over one date range. The overview leads with a running
  * total against the period before; every table sorts and exports to CSV. Sales, work, team and
- * client figures are on Metrics. Owners and office staff who see invoices.
+ * client figures are on Metrics. Owners and office staff who see invoices. "Quotes won" counts the
+ * quotes that are sales (core salesDates.ts countsAsSale), as Metrics does.
  */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
@@ -18,6 +19,7 @@ import { downloadCsv, toCsv } from "@/lib/csv";
 import { formatDate, formatMoney, formatMoneyCents, formatNumber, todayIn } from "@/lib/format";
 import { everyRow } from "@/lib/paging";
 import { can, hasRole, useSession } from "@/lib/session";
+import { countsAsSale } from "@crewtavo/core/salesDates";
 import { localDate } from "@crewtavo/core/time";
 import { Breakdown, Change, Kpi, KpiStrip, ReportCard, ReportTable, TrendChart, type Column, type Part } from "./Charts";
 import { agingBuckets, previousRange, serviceFigures } from "@crewtavo/core/reports";
@@ -190,10 +192,12 @@ function Overview({ range, openTab }: { range: Range; openTab: OpenTab }) {
         everyRow(() => db.from("payments").select("amount, fee_amount, received_at").eq("company_id", cid).gte("received_at", prev.start).lt("received_at", prev.end)),
         everyRow(() => db.from("invoices").select("total, issued_on").eq("company_id", cid).not("status", "in", "(draft,void)").gte("issued_on", prev.from).lte("issued_on", range.to)),
         everyRow(() => db.from("invoices").select("id, number, balance_due, due_on, client:clients(id, display_name)").eq("company_id", cid).in("status", ["sent", "partially_paid", "overdue"])),
-        everyRow(() => db.from("quotes").select("status, total, sent_at").eq("company_id", cid).gte("sent_at", prev.start).lt("sent_at", range.end)),
+        everyRow(() => db.from("quotes").select("status, total, source_id, created_at, sent_at").eq("company_id", cid).gte("sent_at", prev.start).lt("sent_at", range.end)),
         db.from("payouts").select("amount, status, arrival_on").eq("company_id", cid).order("arrival_on", { ascending: false }).limit(12),
       ]);
-      return { before, invoices, open, quotes, payouts: unwrap(payouts) };
+      // Quotes won: the sales, as Metrics and the sales board count them (GoHighLevel's deals from June 1,
+      // 2026; not Customer Factor's estimates from then on, the same sales again).
+      return { before, invoices, open, quotes: quotes.filter((q) => countsAsSale(q, tz)), payouts: unwrap(payouts) };
     },
   });
   const buckets = bucketsFor(range);

@@ -55,6 +55,19 @@ class FakeQuery implements PromiseLike<Answer> {
   in(column: string, values: readonly unknown[]) { return this.where(column, (v) => values.includes(v)); }
   is(column: string, value: null) { return this.where(column, (v) => (v ?? null) === value); }
   contains(column: string, values: readonly unknown[]) { return this.where(column, (v) => values.every((x) => (v as unknown[]).includes(x))); }
+  /** PostgREST's "either of these", in the shapes the lists use: "col.is.null" and `col.not.like."pre*"`. */
+  or(expression: string) {
+    const tests = expression.split(",").map((part) => {
+      const [column, ...rest] = part.split(".");
+      const op = rest.join(".");
+      if (op === "is.null") return (row: Row) => (row[column!] ?? null) === null;
+      const like = /^not\.like\."?([^"*]*)\*"?$/.exec(op);
+      if (like) return (row: Row) => typeof row[column!] === "string" && !(row[column!] as string).startsWith(like[1]!);
+      throw new Error(`The fake database's or() doesn't understand ${part}`);
+    });
+    this.tests.push((row) => tests.some((keep) => keep(row)));
+    return this;
+  }
   not(column: string, operator: string, value: unknown) {
     if (operator === "is" && value === null) return this.where(column, (v) => v != null);
     if (operator === "in") return this.where(column, (v) => !String(value).slice(1, -1).split(",").includes(String(v)));

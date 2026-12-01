@@ -3,7 +3,8 @@
  *
  * Records brought in from Customer Factor and GoHighLevel (cfGhlImport.ts) were all saved on the
  * night of the import, so their updated_at says nothing about the business. The import keeps the
- * real dates instead: a quote's created_at, sent_at and approved_at are the CF estimate's day, a
+ * real dates instead: a quote's created_at, sent_at and approved_at are the CF estimate's day (for
+ * a GoHighLevel deal, the day the deal was made, as GoHighLevel's own date filter has it), a
  * job's created_at and its visit's completed_at are the day CF says it was done, a request's
  * created_at is the day the GHL lead came in, and a client's created_at is the day CF added them.
  * The app's own records keep theirs as they happen. This file picks the right one for each case:
@@ -11,7 +12,10 @@
  *   * the date a card on the sales board stands for, by its stage (cardDate);
  *   * which past clients are loyal repeat clients and which are due to be booked again (pastClients);
  *   * a lead source the business can trust: GoHighLevel started tracking them on June 1, 2026, so
- *     anyone who came in before then shows "Before tracking" (trackedSource).
+ *     anyone who came in before then shows "Before tracking" (trackedSource);
+ *   * which quotes are sales (countsAsSale): from June 1, 2026 GoHighLevel's deals are, and Customer
+ *     Factor's estimates from then on aren't counted again; and which quotes stand for a deal
+ *     (isDealQuote), which the quotes lists leave out.
  */
 import type { PipelineStage } from "./pipeline";
 import { proposalBrand, type ProposalBrand } from "./proposal";
@@ -81,6 +85,43 @@ export function listRange(key: ListRangeKey, today: string, tz: string): ListRan
     start: from ? zonedTimeToUtc(from, "00:00", tz).toISOString() : null,
     end: from ? zonedTimeToUtc(addDays(today, 1), "00:00", tz).toISOString() : null,
   };
+}
+
+/* ------------------------------------------------------------ Which quotes are sales */
+
+/** The time zone the business runs on, for a date with none given. */
+export const BUSINESS_TIME_ZONE = "America/New_York";
+
+/** What a quote made from a GoHighLevel deal has as its source_id: "ghl:deal:<deal id>". */
+export const DEAL_QUOTE_PREFIX = "ghl:deal:";
+/** What a quote made from a Customer Factor estimate has as its source_id: "cf:est:<CF ID>:<day>". */
+export const CF_ESTIMATE_PREFIX = "cf:est:";
+
+/**
+ * Whether a quote stands for a GoHighLevel deal (cfGhlImport.ts): the deal's value as one line, so
+ * the sales numbers match GoHighLevel's. It isn't a quote anyone opens as a document: the quotes
+ * lists leave it out.
+ */
+export const isDealQuote = (sourceId: string | null | undefined): boolean => Boolean(sourceId?.startsWith(DEAL_QUOTE_PREFIX));
+
+/**
+ * A database filter (PostgREST "or") that leaves deal quotes out of a list of quotes. A quote with no
+ * source_id is the app's own, so "not like" alone (which leaves those out too) won't do.
+ */
+export const NOT_A_DEAL_QUOTE = `source_id.is.null,source_id.not.like."${DEAL_QUOTE_PREFIX}*"`;
+
+/**
+ * Whether a quote counts in the sales numbers (the sales board, Metrics, Finance). Since GoHighLevel
+ * started tracking on June 1, 2026 (TRACKING_STARTED), GoHighLevel's deals are the sales record: the
+ * Customer Factor estimates from that day on are the same sales again, so they don't count (they're
+ * still on the quotes lists, as Customer Factor's records). Everything else counts: CF's estimates
+ * from before June 1, the deals, and every quote made in the app. A quote's day is the day it was
+ * sent, else the day it was started, in the business's time zone.
+ */
+export function countsAsSale(q: { source_id?: string | null; sent_at?: string | null; created_at: string }, tz: string = BUSINESS_TIME_ZONE): boolean {
+  if (!q.source_id?.startsWith(CF_ESTIMATE_PREFIX)) return true;
+  const at = q.sent_at ?? q.created_at;
+  return Date.parse(at) < zonedTimeToUtc(TRACKING_STARTED, "00:00", tz).getTime();
 }
 
 /** Whether an instant falls in the range. Something with no date is only in "All time". */

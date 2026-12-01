@@ -20,6 +20,7 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
         eq: (column: string, value: unknown) => (filters.push(`${column}=${value}`), query),
         in: (column: string, values: string[]) => (filters.push(`${column} in ${values.join(",")}`), query),
         filter: (column: string, op: string, value: unknown) => (filters.push(`${column} ${op} ${value}`), query),
+        or: (expression: string) => (filters.push(`or ${expression}`), query),
         then: (resolve: (r: unknown) => unknown) => resolve({ count: 3, error: null }),
       };
       return query;
@@ -33,10 +34,12 @@ describe("quote templates in the Quotes list", () => {
     expect(await statusCount("quotes", "co", "draft", ["draft"])).toBe(3);
     await statusCount("quotes", "co", "open", ["draft", "sent", "changes_requested", "approved"]);
     await statusCount("quotes", "co", "templates", ["draft"]);
+    // GoHighLevel's deals aren't on the list, so no tab counts them.
+    const noDeals = 'or source_id.is.null,source_id.not.like."ghl:deal:*"';
     expect(asked.map((a) => a.filters)).toEqual([
-      ["company_id=co", "status in draft", "is_template eq false"],
-      ["company_id=co", "status in draft,sent,changes_requested,approved", "is_template eq false"],
-      ["company_id=co", "status in draft", "is_template eq true"],
+      ["company_id=co", "status in draft", "is_template eq false", noDeals],
+      ["company_id=co", "status in draft,sent,changes_requested,approved", "is_template eq false", noDeals],
+      ["company_id=co", "status in draft", "is_template eq true", noDeals],
     ]);
   });
 

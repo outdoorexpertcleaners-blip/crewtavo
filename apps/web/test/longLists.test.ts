@@ -66,6 +66,17 @@ describe("a list with more than it first shows", () => {
     expect((await loadRequests({ companyId: COMPANY, statuses: ["new"], term: "", fromWebsite: true }, 200)).total).toBe(0);
   });
 
+  it("leaves GoHighLevel's deals off the quotes list: they're for the sales numbers, not quotes to open", async () => {
+    db.tables.quotes!.push(
+      { id: "deal", company_id: COMPANY, number: 9001, status: "sent", is_template: false, total: 500, updated_at: "2026-12-01T12:00:00Z", options: [], source_id: "ghl:deal:o1" },
+      { id: "cf", company_id: COMPANY, number: 9002, status: "sent", is_template: false, total: 500, updated_at: "2026-12-01T12:00:00Z", options: [], source_id: "cf:est:C1:2026-11-30" },
+    );
+    const quotes = await loadQuotes({ companyId: COMPANY, statuses: ["sent"], templates: false, term: "" }, 200);
+    expect(quotes.total).toBe(COUNT + 1);
+    expect(ids(quotes.rows)).toContain("cf");
+    expect(ids(quotes.rows)).not.toContain("deal");
+  });
+
   it("loads clients past the first 1,000, where Load more used to stall", async () => {
     // As it was: one request with a bigger limit, which the database cuts at 1,000 every time.
     expect((await db.from("clients").select("id").eq("company_id", COMPANY).order("display_name").limit(1050)).data).toHaveLength(MAX_ROWS);

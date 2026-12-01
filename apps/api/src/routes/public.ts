@@ -92,9 +92,14 @@ import { membersOfCrews } from "../services/visitPeople";
 
 export const publicRoutes = new Hono<AppEnv>();
 
-/** Customer Factor history (its source_id "cf:…"): never the client's to see or answer in the Hub. */
-const IMPORTED_QUOTE = "cf:";
-const isImportedQuote = (quote: { source_id?: string | null } | null | undefined) => Boolean(quote?.source_id?.startsWith(IMPORTED_QUOTE));
+/**
+ * Customer Factor or GoHighLevel history (its source_id "cf:…", or "ghl:deal:…" for a GHL deal):
+ * never the client's to see or answer in the Hub.
+ */
+const IMPORTED_QUOTES = ["cf:", "ghl:"] as const;
+const isImportedQuote = (quote: { source_id?: string | null } | null | undefined) => IMPORTED_QUOTES.some((p) => Boolean(quote?.source_id?.startsWith(p)));
+/** The Hub's quotes filter: the app's own (no source_id), or one that isn't CF's or GHL's. */
+const NOT_IMPORTED = `source_id.is.null,and(${IMPORTED_QUOTES.map((p) => `source_id.not.like."${p}*"`).join(",")})`;
 
 async function link(c: Parameters<typeof appUrl>[0], kinds: LinkKind[] = ["quote", "invoice", "client"]) {
   const payload = await readClientLink(c.env, c.req.param("token") ?? "");
@@ -111,7 +116,8 @@ async function link(c: Parameters<typeof appUrl>[0], kinds: LinkKind[] = ["quote
  * that's gone is left to the route, which says so in its own words.
  *
  * A quote brought in from Customer Factor (its source_id "cf:…", 202612010001001_cf_ghl_import.sql)
- * is history to look at in the office, at old prices: a client's link never opens it, so it can't be
+ * or made from a GoHighLevel deal ("ghl:deal:…", 202612010004001_ghl_deal_quotes.sql) is history to
+ * look at in the office, at old prices: a client's link never opens it, so it can't be
  * approved (a deposit invoice), declined or sent back for changes. The office's preview still shows it.
  */
 async function refuseReplaced(c: Parameters<typeof appUrl>[0], l: ClientLink) {
@@ -1530,9 +1536,10 @@ async function clientHome(c: Parameters<typeof appUrl>[0], admin: ReturnType<typ
   const settings = must(await admin.from("companies").select("timezone, currency, settings").eq("id", companyId).maybeSingle());
   const today = new Date().toLocaleDateString("en-CA", { timeZone: settings.timezone || "UTC" });
   const [quotes, invoices, jobs, payments, requests, services, autopay] = await Promise.all([
-    // Not Customer Factor's (source_id "cf:…"): their links don't open (refuseReplaced). A quote with no
-    // source_id is the app's own, so "not like" alone (which leaves nulls out too) won't do.
-    admin.from("quotes").select("id, number, title, status, total, tax_rate, discount_amount, valid_until, sent_at, approved_at, recurrence_rule, range_low, range_high, range_accepted_at, priced_on_site_at, exact_sent_at, promo:promo_codes(kind, value)").eq("company_id", companyId).eq("client_id", clientId).in("status", ["sent", "changes_requested", "approved", "converted"]).or(`source_id.is.null,source_id.not.like."${IMPORTED_QUOTE}*"`).order("created_at", { ascending: false }).limit(20),
+    // Not Customer Factor's or GoHighLevel's (source_id "cf:…" or "ghl:…"): their links don't open
+    // (refuseReplaced). A quote with no source_id is the app's own, so "not like" alone (which leaves
+    // nulls out too) won't do.
+    admin.from("quotes").select("id, number, title, status, total, tax_rate, discount_amount, valid_until, sent_at, approved_at, recurrence_rule, range_low, range_high, range_accepted_at, priced_on_site_at, exact_sent_at, promo:promo_codes(kind, value)").eq("company_id", companyId).eq("client_id", clientId).in("status", ["sent", "changes_requested", "approved", "converted"]).or(NOT_IMPORTED).order("created_at", { ascending: false }).limit(20),
     admin.from("invoices").select("id, number, subject, status, total, balance_due, due_on, issued_on").eq("company_id", companyId).eq("client_id", clientId).in("status", ["sent", "partially_paid", "overdue", "paid"]).order("issued_on", { ascending: false }).limit(20),
     admin.from("jobs").select("id").eq("company_id", companyId).eq("client_id", clientId),
     admin.from("payments").select("amount, tip_amount, method, received_at, invoice_id, processor, invoice:invoices(number)").eq("company_id", companyId).eq("client_id", clientId).gt("amount", 0).order("received_at", { ascending: false }).limit(5),

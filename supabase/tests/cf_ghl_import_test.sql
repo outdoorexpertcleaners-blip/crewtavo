@@ -4,8 +4,11 @@
 -- brings its own records up to date in place (a status CF changed, a prospect who became a customer,
 -- even on a client it only linked), only links a client the app made itself, never lets a GHL contact
 -- rewrite a CF client, keeps its quotes from being sent or answered and its visits out of "Re-engage
--- past clients" (which still leaves out anyone quoted lately), and is the server's alone. Every person
--- and number here is made up.
+-- past clients" (which still leaves out anyone quoted lately), and is the server's alone. GoHighLevel's
+-- deals come in as quotes of their own (202612010004001_ghl_deal_quotes.sql), worth the deal and dated
+-- the day it was made, are kept from being sent or answered the same way, and are archived when GHL no
+-- longer has the deal (back again if it does). Every person and number
+-- here is made up.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -194,6 +197,58 @@ select cfg.check((select count(*) = 1 from public.quotes where company_id = :'co
 select cfg.check((:'closed'::jsonb ->> 'closed')::integer = 1 and (select status = 'archived' from public.requests where source_id = 'ghl:opp:o1' and company_id = :'co'), 'a lead whose deal is no longer open is archived');
 
 \o
+\echo 'GoHighLevel deals as quotes (202612010004001_ghl_deal_quotes.sql)'
+\o /dev/null
+
+begin;
+set local role service_role;
+:as_server;
+-- A lead only GHL has.
+select public.import_cf_ghl(:'co', 'clients', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:ghlFay', 'display_name', 'Fay Newlead', 'phone', '+14045550108', 'status', 'lead',
+    'custom', jsonb_build_object('ghl_contact_id', 'ghlFay'))
+));
+commit;
+select id as fay from public.clients where company_id = :'co' and custom_fields ->> 'source_id' = 'ghl:ghlFay' \gset
+
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'quotes', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:deal:dWon', 'client_id', :'fay', 'title', 'Fay Newlead', 'status', 'approved', 'cf_status', null,
+    'brand', 'washing', 'created_on', '2026-06-01', 'pipeline_stage', null,
+    'lines', jsonb_build_array(jsonb_build_object('name', 'GoHighLevel deal', 'quantity', 1, 'unit_price', 1234.5))),
+  jsonb_build_object('source_id', 'ghl:deal:dSent', 'client_id', :'ada', 'title', 'Ada Example', 'status', 'sent',
+    'brand', 'lights', 'created_on', '2026-11-20', 'pipeline_stage', 'quote_sent',
+    'lines', jsonb_build_array(jsonb_build_object('name', 'GoHighLevel deal', 'quantity', 1, 'unit_price', 0)))
+)) as deals_in \gset
+-- The same won deal again: nothing changes.
+select public.import_cf_ghl(:'co', 'quotes', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:deal:dWon', 'client_id', :'fay', 'title', 'Fay Newlead', 'status', 'approved', 'cf_status', null,
+    'brand', 'washing', 'created_on', '2026-06-01', 'pipeline_stage', null,
+    'lines', jsonb_build_array(jsonb_build_object('name', 'GoHighLevel deal', 'quantity', 1, 'unit_price', 1234.5)))
+)) as deal_again \gset
+commit;
+
+select id as deal_won from public.quotes where company_id = :'co' and source_id = 'ghl:deal:dWon' \gset
+select id as deal_sent from public.quotes where company_id = :'co' and source_id = 'ghl:deal:dSent' \gset
+select cfg.check((select count(*) = 0 from jsonb_array_elements(:'deals_in'::jsonb) e where e ? 'error'), 'a GHL deal comes in for a client that came from GHL');
+select cfg.check((select status = 'approved' and total = 1234.5 and brand = 'washing' and client_id = :'fay' and not custom_fields ? 'cf_status'
+                    and (created_at at time zone 'America/New_York')::date = '2026-06-01'
+                    and (sent_at at time zone 'America/New_York')::date = '2026-06-01'
+                    and (approved_at at time zone 'America/New_York')::date = '2026-06-01'
+                    from public.quotes where id = :'deal_won'), 'a won deal is an approved quote worth the deal''s value, started, sent and approved the day GHL made it');
+select cfg.check((select count(*) = 1 from public.quote_line_items where quote_id = :'deal_won' and name = 'GoHighLevel deal' and quantity = 1 and unit_price = 1234.5),
+                 'with one line for the deal');
+select cfg.check((select status = 'sent' and total = 0 and pipeline_stage = 'quote_sent' and approved_at is null from public.quotes where id = :'deal_sent'),
+                 'a deal in Quote Sent is a sent quote, at $0 when it has no value');
+select cfg.check((select (e -> 'new')::boolean = false and (e -> 'changed')::boolean = false from jsonb_array_elements(:'deal_again'::jsonb) e), 'the same deal again changes nothing');
+select cfg.check((select count(*) = 0 from public.notifications where company_id = :'co' and kind in ('quote', 'request'))
+                 and (select count(*) = 0 from public.quote_alerts where company_id = :'co'), 'and nobody is told about the deals: no quote alert, no notice');
+select cfg.check((select public.quote_send_problem(:'deal_sent')) like '%GoHighLevel history%', 'a deal''s quote can''t be sent');
+select cfg.check((select public.quote_send_problem(:'deal_won')) like '%GoHighLevel history%', 'not even a won one');
+
+\o
 \echo 'Only the server'
 \o /dev/null
 
@@ -203,13 +258,18 @@ select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000
 select cfg.expect_error(format('select public.import_cf_ghl(%L, %L, %L::jsonb)', :'co', 'clients', '[]'), 'not even the owner calls it directly');
 select cfg.expect_error('select key_hash from public.import_keys', 'nor reads an import key''s hash');
 select cfg.expect_error(format('update public.quotes set status = %L where id = %L', 'sent', :'roof'), 'nor changes how a CF quote stands');
+select cfg.expect_error(format('update public.quotes set status = %L where id = %L', 'lost', :'deal_won'), 'nor how a GHL deal''s quote stands');
+select cfg.expect_error(format('update public.quotes set status = %L where id = %L', 'approved', :'deal_sent'), 'nor approves a sent one');
 commit;
 begin;
 set local role service_role;
 :as_server;
 -- As the Client Hub's approve or decline would, outside the import.
 select cfg.expect_error(format('update public.quotes set status = %L where id = %L', 'lost', :'roof'), 'nor does the server, outside the import');
+select cfg.expect_error(format('update public.quotes set status = %L where id = %L', 'approved', :'deal_sent'), 'nor answers a GHL deal''s quote outside the import');
 commit;
+select cfg.check((select status = 'approved' from public.quotes where id = :'deal_won') and (select status = 'sent' from public.quotes where id = :'deal_sent'),
+                 'the deals'' quotes stand as GHL has them');
 begin;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000000001", "role": "authenticated"}', true);
@@ -222,3 +282,44 @@ set local role service_role;
 select cfg.expect_error(format('select public.import_cf_ghl(%L, %L, %L::jsonb)', :'co', 'invoices', '[]'), 'it brings in only clients, quotes, jobs and requests');
 select cfg.expect_error(format('select public.import_cf_ghl(%L, %L, %L::jsonb)', :'co', 'clients', '[{"source_id": "jobber:1"}]'), 'each row says it came from CF or GHL');
 commit;
+
+\o
+\echo 'A deal GoHighLevel no longer has'
+\o /dev/null
+
+-- The office archives the sent deal's quote itself; then a night when GHL has only the won deal, and
+-- one when it has the won deal no more; then the night it's back.
+begin;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000000001", "role": "authenticated"}', true);
+update public.quotes set status = 'archived' where id = :'deal_sent';
+commit;
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'close_deals', '["ghl:deal:dWon"]'::jsonb) as kept_all \gset
+select public.import_cf_ghl(:'co', 'close_deals', '[]'::jsonb) as closed_won \gset
+commit;
+select cfg.check((:'kept_all'::jsonb ->> 'closed')::int = 0, 'a deal GHL still has keeps its quote');
+select cfg.check((:'closed_won'::jsonb ->> 'closed')::int = 1, 'one GHL no longer has is archived');
+select cfg.check((select status = 'archived' and custom_fields ? 'gone_from_ghl' from public.quotes where id = :'deal_won'), 'the won deal''s quote is archived, marked as gone from GHL');
+select cfg.check((select status = 'archived' and not custom_fields ? 'gone_from_ghl' from public.quotes where id = :'deal_sent'), 'the one the office archived is left as they left it');
+select cfg.check((select count(*) = 0 from public.quotes where company_id = :'co' and starts_with(source_id, 'cf:') and custom_fields ? 'gone_from_ghl'), 'CF quotes are left alone');
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'quotes', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:deal:dWon', 'client_id', :'fay', 'title', 'Fay Newlead', 'status', 'approved', 'cf_status', null,
+    'brand', 'washing', 'created_on', '2026-06-01', 'pipeline_stage', null,
+    'lines', jsonb_build_array(jsonb_build_object('name', 'GoHighLevel deal', 'quantity', 1, 'unit_price', 1234.5))),
+  jsonb_build_object('source_id', 'ghl:deal:dSent', 'client_id', :'ada', 'title', 'Ada Example', 'status', 'sent',
+    'brand', 'lights', 'created_on', '2026-11-20', 'pipeline_stage', 'quote_sent',
+    'lines', jsonb_build_array(jsonb_build_object('name', 'GoHighLevel deal', 'quantity', 1, 'unit_price', 0)))
+)) as deal_back \gset
+commit;
+select cfg.check((select status = 'approved' and not custom_fields ? 'gone_from_ghl' and total = 1234.5
+                    and (approved_at at time zone 'America/New_York')::date = '2026-06-01' from public.quotes where id = :'deal_won'),
+                 'when GHL has the deal again its quote comes back as GHL has it');
+select cfg.check((select status = 'archived' from public.quotes where id = :'deal_sent'), 'the office''s archived one stays archived');
+select cfg.check((select count(*) = 0 from public.notifications where company_id = :'co' and kind in ('quote', 'request'))
+                 and (select count(*) = 0 from public.quote_alerts where company_id = :'co'), 'and still nobody is told');

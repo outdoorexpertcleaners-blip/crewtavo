@@ -1,4 +1,4 @@
-import type { ListRange } from "@crewtavo/core/salesDates";
+import { NOT_A_DEAL_QUOTE, type ListRange } from "@crewtavo/core/salesDates";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -64,7 +64,9 @@ export async function loadQuotes({ companyId, statuses, templates, term, range }
         .select("id, number, title, status, total, tax_rate, discount_amount, promo:promo_codes(kind, value), sent_at, valid_until, updated_at, client:clients(display_name), options:quote_options!quote_options_quote_fkey(id), option:quote_options!quotes_option_fkey(name, tier)", { count: "exact" })
         .eq("company_id", companyId)
         .in("status", [...statuses])
-        .eq("is_template", templates);
+        .eq("is_template", templates)
+        // GoHighLevel's deals are quotes for the sales numbers, not documents to open: not listed.
+        .or(NOT_A_DEAL_QUOTE);
       if (term) q = match ? q.or(match) : q.eq("number", Number(term));
       if (dated) q = q.or(dated);
       return q;

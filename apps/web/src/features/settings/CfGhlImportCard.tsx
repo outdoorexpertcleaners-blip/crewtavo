@@ -4,7 +4,8 @@
  * import key the office Mac's script uses to do the same by itself every night.
  *
  * It's a mirror of CF and GHL to look at: nothing is texted or emailed to anyone, and the quotes it
- * brings can't be sent from here.
+ * brings can't be sent from here. GHL's deals come in as quotes of their own, so the sales numbers
+ * match GHL's; the summary says what GHL's won deals since June 1, 2026 add up to, to check that.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -13,7 +14,7 @@ import { confirm } from "@/components/ui/Confirm";
 import { FormError } from "@/components/ui/Field";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
-import { timeAgo } from "@/lib/format";
+import { formatMoneyCents, timeAgo } from "@/lib/format";
 
 /** The night's files, as run_backup.py saves them in ~/Business Backups/<date>/. */
 const FILE_NAMES = [
@@ -29,10 +30,15 @@ interface Result {
   missing?: string[];
   ignored: string[];
   clients: Count;
+  /** Quotes from Customer Factor's estimates. */
   quotes: Count;
+  /** Quotes from GoHighLevel's deals (the sales numbers go by these from June 1, 2026). */
+  deals?: Count;
+  /** GoHighLevel's won deals since June 1, 2026, per brand, to check against GoHighLevel. */
+  won_since_tracking?: Record<"washing" | "lights", { deals: number; value: number }>;
   jobs: Count;
   requests: Count;
-  left_out: { on_hold_job_rows: number; upcoming_job_rows: number; skipped_contacts: number; closed_deals: number; deals_with_a_quote: number; rows_without_an_id: number };
+  left_out: { on_hold_job_rows: number; upcoming_job_rows: number; skipped_contacts: number; deals_without_a_client: number; open_deals_past_quote_sent: number; rows_without_an_id: number };
   mixed_status_quotes: number;
   problems: string[];
   seconds?: number;
@@ -67,7 +73,7 @@ export function CfGhlImportCard() {
       <div className="stack-sm" style={{ gap: 2 }}>
         <strong>Bring in Customer Factor + GoHighLevel</strong>
         <span className="muted small">
-          Your customers, prospects, estimates and past jobs from Customer Factor, and the open leads from GoHighLevel, from the night&apos;s backup files (Business Backups on the office Mac). It&apos;s a copy to look at: bringing it in again updates it, and nothing is texted or emailed to anyone.
+          Your customers, prospects, estimates and past jobs from Customer Factor, and the leads and deals from GoHighLevel, from the night&apos;s backup files (Business Backups on the office Mac). It&apos;s a copy to look at: bringing it in again updates it, and nothing is texted or emailed to anyone.
         </span>
         <span className="muted small">
           Customer Factor and GoHighLevel stay the place to make changes. Each import puts the records it brought in back the way they are there, so an edit made here to one of them (its tags, notes, status, phone or sales stage) is undone the next night. Estimates brought in can&apos;t be sent or answered from here: copy one to a new quote to send it.
@@ -121,15 +127,22 @@ function Summary({ result }: { result: Result }) {
         <tbody>
           {row("Clients", result.clients)}
           {row("Quotes (estimates)", result.quotes)}
+          {result.deals && row("Deals (GoHighLevel)", result.deals)}
           {row("Completed jobs", result.jobs)}
           {row("Leads", result.requests)}
         </tbody>
       </table>
       <span className="muted small">
         Not brought in: {n(out.on_hold_job_rows)} on-hold job lines with no date, {n(out.upcoming_job_rows)} upcoming job lines, {n(out.skipped_contacts)} GoHighLevel test or delete-me contacts,
-        {" "}{n(out.closed_deals)} won or lost deals (Customer Factor has their estimates){out.deals_with_a_quote ? `, ${n(out.deals_with_a_quote)} leads that already have a quote` : ""}.
+        {" "}{n(out.deals_without_a_client)} deals of those contacts or of no contact{out.open_deals_past_quote_sent ? `, ${n(out.open_deals_past_quote_sent)} deals open in a closed stage but not marked won or lost` : ""}.
         {result.requests.closed ? ` ${n(result.requests.closed)} leads whose deal moved on were archived.` : ""}
+        {result.deals?.closed ? ` ${n(result.deals.closed)} deals GoHighLevel no longer has were archived.` : ""}
       </span>
+      {result.won_since_tracking && (
+        <span className="muted small">
+          Won in GoHighLevel since June 1, 2026: washing {n(result.won_since_tracking.washing.deals)} deals, {formatMoneyCents(result.won_since_tracking.washing.value)}; lights {n(result.won_since_tracking.lights.deals)} deals, {formatMoneyCents(result.won_since_tracking.lights.value)}. The sales board&apos;s Closed-Won shows the same for &quot;Since June 1, 2026&quot;.
+        </span>
+      )}
       {result.problems.length > 0 && (
         <details>
           <summary className="small">{result.problems.length} {result.problems.length === 1 ? "thing" : "things"} to look at</summary>
