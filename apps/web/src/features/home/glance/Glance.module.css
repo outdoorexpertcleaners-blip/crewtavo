@@ -182,7 +182,8 @@ button.row:hover, a.row:hover { color: inherit; background: var(--glass-border);
 .dayRate { font-size: var(--fs-11); font-variant-numeric: tabular-nums; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
 /* ---- Weekly reviews ---- */
-.weekBars { display: grid; grid-template-columns: repeat(8, 22px); gap: 6px; align-items: end; height: 64px; }
+/* Eight weeks, each column wide enough for its date ("10/12") so the labels never run together. */
+.weekBars { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; align-items: end; height: 64px; width: min(100%, 320px); }
 .weekBar { position: relative; display: grid; grid-template-rows: 1fr auto; height: 100%; justify-items: center; gap: 2px; }
 .weekBarFill { align-self: end; width: 100%; border-radius: 4px 4px 2px 2px; background: color-mix(in srgb, var(--glance-blue) 45%, transparent); }
 .weekBar[data-now] .weekBarFill { background: var(--glance-blue); }
