@@ -454,6 +454,24 @@ apps.post("/apps/:provider/disconnect", requireUser, requireCompany(ADMINS, "app
 });
 
 /**
+ * Stripe: the invoice syncs waiting in the outbox, with the last error of each, for owners and
+ * admins to see why a Stripe invoice hasn't caught up (voided after going back to draft, replaced
+ * after a check). The task only marks Stripe with an error once a sync gives up after 8 tries,
+ * hours later; until then a failing one would otherwise be invisible. Read-only.
+ */
+apps.get("/apps/stripe/queue", requireUser, requireCompany(ADMINS, "apps"), async (c) => {
+  const { data, error } = await adminClient(c.env)
+    .from("outbox")
+    .select("id, topic, payload, attempts, run_after, locked_until, last_error, done_at, dead_at, created_at")
+    .eq("company_id", c.var.companyId)
+    .like("topic", "stripe.%")
+    .order("id", { ascending: false })
+    .limit(25);
+  if (error) throw dbError(error);
+  return c.json({ jobs: data ?? [] });
+});
+
+/**
  * QuickBooks and Zoho Books, Try again: the changes the task gave up on for the connected books
  * are queued again, once whatever stopped them is fixed there. The note about them goes when some
  * were queued; one that fails again brings it back.
