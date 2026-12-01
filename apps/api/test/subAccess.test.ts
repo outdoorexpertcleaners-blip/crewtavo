@@ -259,7 +259,7 @@ const NOT_SIGNED_IN_ROUTES = [
   "POST /api/import/cf-ghl",
   // The nightly off-site copy (routes/backupKey.ts): only with the business's backup key, which a
   // sign-in, a sub's included, never is, and which opens nothing else.
-  "GET /api/off-site/backups", "GET /api/off-site/backups/:id", "GET /api/off-site/files", "GET /api/off-site/files/download",
+  "GET /api/off-site/backups", "GET /api/off-site/backups/:id", "GET /api/off-site/files", "GET /api/off-site/files/download", "GET /api/off-site/review-credits",
   // Callbacks and webhooks, each checked its own way.
   "GET /api/apps/:provider/callback", "GET /api/railway/callback", "POST /api/webhooks/twilio", "POST /api/webhooks/quo/:company", "POST /api/webhooks/square/:company", "POST /api/webhooks/stripe", "POST /api/webhooks/stripe/:company",
   // Pages for people without an account, behind signed links: a sub's paperwork, the Client Hub,

@@ -570,6 +570,8 @@ export const HOME_CARDS = [
   { key: "schedule", label: "Today's schedule" },
   { key: "kpis", label: "Sales numbers" },
   { key: "month", label: "This month" },
+  { key: "crewhours", label: "Revenue per crew-hour" },
+  { key: "reviews", label: "Weekly reviews" },
   { key: "followups", label: "Follow-ups" },
   { key: "owed", label: "Money owed" },
   { key: "attention", label: "Needs attention" },

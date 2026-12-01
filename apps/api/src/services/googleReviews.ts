@@ -58,6 +58,7 @@ import { asJson, HttpError } from "../lib/http";
 import { reportError } from "../lib/monitoring";
 import { adminClient, type Db } from "../lib/supabase";
 import { complete, type Asker } from "./ai";
+import { creditNewReviews } from "./reviewCredits";
 
 export const SYNC_EVERY_MINUTES = 30;
 export const SLOW_RETRY_HOURS = 6;
@@ -560,7 +561,15 @@ export async function syncDueReviews(env: Env) {
   for (const companyId of due) {
     try {
       const outcome = await syncCompany(env, admin, companyId);
-      if (outcome.result === "synced") tally.synced++;
+      if (outcome.result === "synced") {
+        tally.synced++;
+        // Who earned the new reviews: the customer's latest job's crew (services/reviewCredits.ts).
+        // A failure here leaves them for the next sync, and never holds the sync up.
+        await creditNewReviews(admin, companyId).catch((failure) => {
+          console.error("Couldn't credit new Google reviews", companyId, failure);
+          reportError(failure, { feature: "review credits", company: companyId });
+        });
+      }
       else if (outcome.result === "problem") tally.problems++;
       else tally.waiting++;
     } catch (failure) {

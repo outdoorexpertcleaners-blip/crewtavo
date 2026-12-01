@@ -1,3 +1,5 @@
+import { weekOf } from "@crewtavo/core/crewHours";
+import { ownReviews, reviewBonus } from "@crewtavo/core/reviewCredits";
 import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -10,7 +12,7 @@ import { StatusPill, statusLabel, statusText, visitTone } from "@/components/ui/
 import { api, supabase, unwrap } from "@/lib/api";
 import { formatMoney, formatMoneyCompact, todayIn } from "@/lib/format";
 import { useListAnimation } from "@/lib/motion";
-import { can, hasRole, useSession } from "@/lib/session";
+import { can, hasRole, isSub, useSession } from "@/lib/session";
 import { groupByEquipment, managesEquipment, nextUp, useEquipmentDue, usePaperwork } from "../equipment/equipmentData";
 import { Change } from "../finance/change";
 import { seesWebsite } from "../marketing/website";
@@ -23,6 +25,7 @@ import type { Dashboard } from "./types";
 import { WebsiteCard } from "./WebsiteCard";
 import type { Week } from "./weeks";
 import { WorkflowStrip } from "./WorkflowStrip";
+import { bonusMoney, loadOwnCredits } from "./glance/data";
 
 function greeting(timeZone: string) {
   const h = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone }));
@@ -117,6 +120,8 @@ export function CrewHome() {
 
       {/* The crew's phones: Crewtavo as an app. The office isn't asked here (Settings has it). */}
       {!isOffice && <InstallAppCard />}
+      {/* Subcontractors can't be credited with reviews, so they don't get the line. */}
+      {!isOffice && !isSub(session) && <OwnReviews />}
 
       {isPending && <HomeSkeleton office={isOffice} />}
       {error && <div className="card"><ErrorState error={error} onRetry={() => refetch()} title="Couldn't load your dashboard" /></div>}
@@ -342,5 +347,32 @@ function HomeSkeleton({ office }: { office: boolean }) {
         </div>
       </div>
     </Loading>
+  );
+}
+
+/**
+ * "Your reviews this week: 2 (bonus $20)": the reviews this person was credited with this week
+ * (Monday to Sunday) and what they pay (core reviewCredits.ts; the bonus per review is
+ * Settings → Sales goals). Only their own count, read from their own credits. Hidden until it loads,
+ * and quietly left out if it can't.
+ */
+export function OwnReviews() {
+  const session = useSession();
+  const week = weekOf(todayIn(session.company.timezone));
+  const credits = useQuery({
+    queryKey: ["home", session.company.id, "own-reviews", session.userId, week.from],
+    queryFn: () => loadOwnCredits(session.company.id, session.userId, week.from, week.to),
+    staleTime: 5 * 60_000,
+    meta: { silent: true },
+  });
+  if (!credits.data) return null;
+  const mine = ownReviews(credits.data, session.userId, week, reviewBonus(session.company.settings));
+  return (
+    <div className="card card-pad row" style={{ gap: 10, alignItems: "center", padding: "10px 16px" }} aria-label="Your reviews this week">
+      <Icon name="star" size={16} />
+      <span className="text-sm">
+        Your reviews this week: <strong>{mine.count}</strong>{mine.count > 0 && <span className="muted"> (bonus {bonusMoney(mine.amount)})</span>}
+      </span>
+    </div>
   );
 }

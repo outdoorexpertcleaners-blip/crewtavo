@@ -17,6 +17,15 @@
  *                                               proposal pictures…): path, size, MD5 and when it
  *                                               last changed, by path, a page at a time
  *   GET    /api/off-site/files/download?path=   one of those files, streamed
+ *   GET    /api/off-site/review-credits?from=&to=
+ *                                               who earned the reviews from one day to another
+ *                                               (YYYY-MM-DD, the company's days, both included):
+ *                                               per team member their name, first name, email,
+ *                                               how many, and each review's date, stars, the
+ *                                               customer's first name only and where it was left.
+ *                                               For Claude to fill in the Reviews boxes of the
+ *                                               owner's payroll page each pay period
+ *                                               (services/reviewCredits.ts).
  *
  * A database backup holds everything (every client, the team's pay, sign-ins, and every business on
  * the app, as the owner's own download does; only the stored files are the key's business's alone),
@@ -28,6 +37,7 @@
  */
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import { isIsoDate } from "@crewtavo/core/time";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { bearerToken, requireCompany, requireUser } from "../lib/auth";
@@ -39,6 +49,7 @@ import { sha256Hex } from "../lib/recovery";
 import { adminClient } from "../lib/supabase";
 import { clientIp } from "../lib/visitor";
 import { backupFileName, backupStatus, listBackups, openBackup } from "../services/backups";
+import { reviewCreditsFor } from "../services/reviewCredits";
 import { tellOwners } from "./apps";
 
 export const backupKey = new Hono<AppEnv>();
@@ -51,6 +62,10 @@ const WRONG_KEYS_PER_HOUR = 30;
 const BACKUP_DOWNLOADS_PER_HOUR = 6;
 /** File downloads a business may make in an hour. A first night with more carries on the next night. */
 const FILE_DOWNLOADS_PER_HOUR = 10_000;
+/** Review-credit reads a business may make in an hour: one a pay period, and plenty of tries. */
+const REVIEW_READS_PER_HOUR = 60;
+/** The longest span of days the review-credit read covers at once (a pay period is 14). */
+const REVIEW_RANGE_DAYS = 92;
 /** Files listed at once, at most. */
 const FILES_PAGE = 1000;
 const FILES_PAGE_MAX = 5000;
@@ -184,6 +199,23 @@ backupKey.get("/off-site/files/download", withBackupKey, async (c) => {
   const { data, error } = await admin.storage.from("files").download(row.name).asStream();
   if (error || !data) throw new HttpError(404, "That file isn't there.");
   return new Response(data, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Who earned the reviews, with the key (for payroll)
+// ---------------------------------------------------------------------------------------------
+
+backupKey.get("/off-site/review-credits", withBackupKey, async (c) => {
+  const from = c.req.query("from") ?? "";
+  const to = c.req.query("to") ?? "";
+  if (!isIsoDate(from) || !isIsoDate(to)) throw new HttpError(400, "Give from and to as dates, like ?from=2026-11-30&to=2026-12-13.");
+  const days = Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
+  if (days < 0) throw new HttpError(400, "The from date has to be on or before the to date.");
+  if (days >= REVIEW_RANGE_DAYS) throw new HttpError(400, `Ask for at most ${REVIEW_RANGE_DAYS} days at a time.`);
+  if (!(await allow(c.env, `backup-key-reviews:${c.var.companyId}`, REVIEW_READS_PER_HOUR, 3600))) throw new HttpError(429, "That's a lot of review reads this hour. Wait a while and try again.");
+  const report = await reviewCreditsFor(adminClient(c.env), c.var.companyId, from, to);
+  await used(c);
+  return c.json(report);
 });
 
 // ---------------------------------------------------------------------------------------------

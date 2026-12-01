@@ -590,7 +590,10 @@ Database backups**.
   the good backups (`GET /api/off-site/backups`, `/api/off-site/backups/latest` or `/:id`) and the
   business's stored files (`GET /api/off-site/files?after=` a page at a time with each file's size
   and MD5, and `/api/off-site/files/download?path=`), so it keeps a rolling copy of the photos too,
-  downloading only what's new or changed. The key can't sign in, import, or change anything but
+  downloading only what's new or changed. The same key also reads who earned the reviews in a pay
+  period, for payroll (`GET /api/off-site/review-credits?from=YYYY-MM-DD&to=YYYY-MM-DD`: per team
+  member, their name, email, review count and each review's date, stars, the customer's first name
+  and source; read-only). The key can't sign in, import, or change anything but
   the time it was last used; making one goes on every owner's bell, and its downloads go in the
   activity. The import key (Customer Factor + GoHighLevel) is a different key and opens none of
   this.

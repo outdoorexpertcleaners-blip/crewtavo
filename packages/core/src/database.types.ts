@@ -1734,6 +1734,33 @@ isOneToOne: false
       referencedColumns: ["company_id","id"]
     }
                   ]
+                },"logged_reviews": {
+                  Row: {
+                    "client_id": string | null,"comment": string | null,"company_id": string,"created_at": string,"created_by": string | null,"id": string,"rating": number,"reviewed_on": string,"reviewer_name": string,"source": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "client_id"?: string | null,"comment"?: string | null,"company_id": string,"created_at"?: string,"created_by"?: string | null,"id"?: string,"rating": number,"reviewed_on": string,"reviewer_name": string,"source"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "client_id"?: string | null,"comment"?: string | null,"company_id"?: string,"created_at"?: string,"created_by"?: string | null,"id"?: string,"rating"?: number,"reviewed_on"?: string,"reviewer_name"?: string,"source"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "logged_reviews_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },
+                    {
+      foreignKeyName: "logged_reviews_company_id_client_id_fkey"
+      columns: ["company_id","client_id"]
+isOneToOne: false
+      referencedRelation: "clients"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
                 },"marketing_spend": {
                   Row: {
                     "amount": number,"brand": string,"company_id": string,"created_at": string,"id": string,"month": string,"source": string,"updated_at": string,"updated_by": string | null
@@ -2739,6 +2766,67 @@ isOneToOne: false
       columns: ["company_id","website_form_id"]
 isOneToOne: false
       referencedRelation: "website_forms"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
+                },"review_credit_checks": {
+                  Row: {
+                    "checked_at": string,"company_id": string,"google_review_id": string,"state": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "checked_at"?: string,"company_id": string,"google_review_id": string,"state": string
+                  }
+                  Update: {
+                    "checked_at"?: string,"company_id"?: string,"google_review_id"?: string,"state"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "review_credit_checks_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },
+                    {
+      foreignKeyName: "review_credit_checks_company_id_google_review_id_fkey"
+      columns: ["company_id","google_review_id"]
+isOneToOne: false
+      referencedRelation: "reviews"
+      referencedColumns: ["company_id","id"]
+    }
+                  ]
+                },"review_credits": {
+                  Row: {
+                    "auto": boolean,"company_id": string,"created_at": string,"created_by": string | null,"google_review_id": string | null,"id": string,"logged_review_id": string | null,"reviewed_on": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "auto"?: boolean,"company_id": string,"created_at"?: string,"created_by"?: string | null,"google_review_id"?: string | null,"id"?: string,"logged_review_id"?: string | null,"reviewed_on"?: string,"user_id": string
+                  }
+                  Update: {
+                    "auto"?: boolean,"company_id"?: string,"created_at"?: string,"created_by"?: string | null,"google_review_id"?: string | null,"id"?: string,"logged_review_id"?: string | null,"reviewed_on"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "review_credits_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: false
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    },
+                    {
+      foreignKeyName: "review_credits_company_id_logged_review_id_fkey"
+      columns: ["company_id","logged_review_id"]
+isOneToOne: false
+      referencedRelation: "logged_reviews"
+      referencedColumns: ["company_id","id"]
+    },
+                    {
+      foreignKeyName: "review_credits_company_id_google_review_id_fkey"
+      columns: ["company_id","google_review_id"]
+isOneToOne: false
+      referencedRelation: "reviews"
       referencedColumns: ["company_id","id"]
     }
                   ]
@@ -5468,6 +5556,11 @@ isOneToOne: false
 "retry_social_post":
 { Args: { "p_by": string,"p_company": string,"p_post": string }; Returns: number
                            },
+"review_board":
+{ Args: { "p_company": string,"p_from": string,"p_to": string }; Returns: {
+              "auto": boolean,"client_id": string | null,"client_name": string | null,"comment": string | null,"credited": (string)[],"id": string,"kind": string,"rating": number | null,"reviewed_on": string,"reviewer": string | null,"source": string
+            }[]
+                           },
 "review_stats":
 { Args: { "p_company": string }; Returns: Json
                            },
@@ -5551,6 +5644,9 @@ isOneToOne: false
                            },
 "set_review_client":
 { Args: { "p_by": string,"p_client": string,"p_company": string,"p_review": string }; Returns: Json
+                           },
+"set_review_credits":
+{ Args: { "p_company": string,"p_kind": string,"p_review": string,"p_users": (string)[] }; Returns: number
                            },
 "set_review_location":
 { Args: { "p_account": string,"p_company": string,"p_location_id": string }; Returns: Json

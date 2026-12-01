@@ -19,6 +19,8 @@
     "./pipeline": "./src/pipeline.ts",
     "./salesDates": "./src/salesDates.ts",
     "./homeDashboard": "./src/homeDashboard.ts",
+    "./crewHours": "./src/crewHours.ts",
+    "./reviewCredits": "./src/reviewCredits.ts",
     "./quo": "./src/quo.ts",
     "./sending": "./src/sending.ts",
     "./setupFile": "./src/setupFile.ts",

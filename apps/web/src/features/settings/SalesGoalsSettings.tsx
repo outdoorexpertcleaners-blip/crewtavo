@@ -3,6 +3,7 @@
  * Christmas Lights, this year and next. The home page's "This month" ring and "Sold this month"
  * tile measure sales against them (its pencil changes this month's too). A month left at $0 has no
  * goal. Kept in sales_goals; only owners and admins change them (the database says so too).
+ * Below them, the review bonus (ReviewBonusSettings.tsx): what each review pays whoever earned it.
  */
 import type { Brand } from "@crewtavo/core/pipeline";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,6 +17,7 @@ import { supabase, unwrap } from "@/lib/api";
 import { formatMoney, todayIn } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { saveGoal } from "../home/glance/data";
+import { ReviewBonusSettings } from "./ReviewBonusSettings";
 import { goalMonths, monthLabel } from "./salesTargets";
 
 const BRANDS: Array<{ key: Brand; label: string }> = [
@@ -74,6 +76,7 @@ export function SalesGoalsSettings() {
       ))}
       <div className="row" style={{ justifyContent: "flex-end" }}><SaveStatus status={saving.status} /></div>
       <FormError error={save.error} />
+      <ReviewBonusSettings />
     </div>
   );
 }

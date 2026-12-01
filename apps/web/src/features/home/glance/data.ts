@@ -19,7 +19,11 @@ import { addMonths, brandOfWords, DEFAULT_LAYOUT, isBrandChoice, OPEN_LEAD, read
 import { isDealQuote, pastClients } from "@crewtavo/core/salesDates";
 import { addDays, localDate, zonedTimeToUtc } from "@crewtavo/core/time";
 import type { Json } from "@crewtavo/core/database";
-import { supabase, unwrap } from "@/lib/api";
+import { lastWeekOf, weekOf, type WorkEntry, type WorkJob, type WorkVisit } from "@crewtavo/core/crewHours";
+import { billsByVisit, monthlyPlan, visitDay } from "@crewtavo/core/jobBilling";
+import { CREDIT_LOOKBACK_DAYS, latestJobCrew, type CreditReview, type CrewVisit, type ReviewSource } from "@crewtavo/core/reviewCredits";
+import { api, supabase, unwrap } from "@/lib/api";
+import { formatMoney, formatMoneyCents } from "@/lib/format";
 import { everyRow } from "@/lib/paging";
 import { can, hasRole, type Session } from "@/lib/session";
 import { loadPastClientInputs } from "../../pipeline/history";
@@ -30,28 +34,42 @@ import { listPrice, withOptionLines } from "../../quotes/options";
 export interface GlanceAccess {
   /** Leads, quotes and follow-ups: the sales area. */
   sales: boolean;
-  /** The sales numbers (sold, close rate, average ticket, cost per customer) and the month's goal: the "Finance and metrics" area, for owners, admins and the office. */
+  /**
+   * The money tiles (sold against the goal, close rate, average ticket, cost per customer, the
+   * This month cards): owners and admins with "Finance and metrics" (Will, Dec 2026: money on the
+   * home page is the owner's and admins' only, not the office's).
+   */
   numbers: boolean;
-  /** Money in and owed: the invoices area, for owners, admins and the office (as the old home page had it). */
+  /** Money in and owed (Collected today, Money owed): owners and admins with the invoices area. */
   money: boolean;
   /** Changing the goals and ad spend: owners and admins with the numbers. */
   editTargets: boolean;
   /** Connecting a calendar (Settings → Calendars): owners and admins with the apps area, as the settings page has it. */
   connectCalendars: boolean;
+  /** Revenue per crew-hour: owners and admins with "Finance and metrics" (it's money, and the crew's clock). */
+  crewHours: boolean;
+  /** The Weekly reviews card: everyone on the office side (owners, admins, office, estimators). */
+  reviews: boolean;
+  /** Logging a review and changing who earned one: owners, admins and the office (as the database has it). */
+  logReviews: boolean;
 }
 
 /** Who sees which of the home page's money and sales parts, by the same areas as the rest of the app. */
 export function glanceAccess(session: Pick<Session, "role" | "permissions">): GlanceAccess {
   const sales = hasRole(session, "admin", "office", "estimator") && can(session, "sales");
+  const owners = hasRole(session, "admin");
   // The numbers are worked out from the quotes, so they need the sales area too: someone with
   // "Finance and metrics" but not "Quotes and sales" would only ever see empty tiles.
-  const numbers = sales && hasRole(session, "admin", "office") && can(session, "reports");
+  const numbers = sales && owners && can(session, "reports");
   return {
     sales,
     numbers,
-    money: hasRole(session, "admin", "office") && can(session, "invoices"),
-    editTargets: numbers && hasRole(session, "admin"),
-    connectCalendars: hasRole(session, "admin") && can(session, "apps"),
+    money: owners && can(session, "invoices"),
+    editTargets: numbers,
+    connectCalendars: owners && can(session, "apps"),
+    crewHours: owners && can(session, "reports"),
+    reviews: hasRole(session, "admin", "office", "estimator"),
+    logReviews: hasRole(session, "admin", "office"),
   };
 }
 
@@ -325,4 +343,184 @@ export async function savePrefs(db: PrefsDb, companyId: string, userId: string, 
 export async function resetPrefs(db: PrefsDb, companyId: string, userId: string, brand: BrandChoice) {
   const { error } = await db.from("home_layouts").upsert({ company_id: companyId, user_id: userId, layout: {}, brand });
   if (error) throw new Error(error.message);
+}
+
+/* ------------------------------------------------------------ Revenue per crew-hour */
+
+export interface CrewHoursData {
+  /** The finished job visits of this week and last, and every other visit of their jobs (to split a job's total). */
+  visits: WorkVisit[];
+  jobs: WorkJob[];
+  /** The clock's entries on those visits, and on those jobs with no visit. */
+  entries: WorkEntry[];
+}
+
+const VISIT_FIELDS = "id, job_id, title, scheduled_on, completed_at, status, kind, price";
+
+/** Last week and this week's finished work and the clock time on it (core crewHours.ts adds it up). */
+export async function loadCrewHours(companyId: string, tz: string, today: string): Promise<CrewHoursData> {
+  const db = supabase();
+  const from = lastWeekOf(today).from;
+  const to = weekOf(today).to;
+  const [dated, undated] = await Promise.all([
+    everyRow(() => db.from("visits").select(VISIT_FIELDS).eq("company_id", companyId).eq("status", "completed").eq("kind", "job").gte("scheduled_on", from).lte("scheduled_on", to)),
+    // A visit never given a day counts on the day it was finished (jobBilling.ts visitDay).
+    everyRow(() => db.from("visits").select(VISIT_FIELDS).eq("company_id", companyId).eq("status", "completed").eq("kind", "job").is("scheduled_on", null).gte("completed_at", dayStart(from, tz)).lt("completed_at", dayStart(addDays(to, 1), tz))),
+  ]);
+  const done = [...dated, ...undated];
+  const jobIds = [...new Set(done.map((v) => v.job_id).filter((id): id is string => Boolean(id)))];
+  const doneIds = done.map((v) => v.id);
+  const jobs: Array<{ id: string; title: string; kind: string; billing_mode: string; pricing: string | null; invoice_schedule: string | null; invoice_day: number | null; lines: Array<{ name: string; quantity: number; unit_price: number }> }> = [];
+  const siblings: typeof done = [];
+  const entries: Array<{ visit_id: string | null; job_id: string | null; user_id: string; started_at: string; ended_at: string | null; category: string }> = [];
+  for (const part of chunks(jobIds)) {
+    const [j, v] = await Promise.all([
+      db.from("jobs").select("id, title, kind, billing_mode, pricing, invoice_schedule, invoice_day, lines:job_line_items(name, quantity, unit_price)").eq("company_id", companyId).in("id", part).then(unwrap),
+      everyRow(() => db.from("visits").select(VISIT_FIELDS).eq("company_id", companyId).in("job_id", part).neq("status", "cancelled")),
+    ]);
+    jobs.push(...j);
+    siblings.push(...v);
+  }
+  // Clock time on no visit in these two weeks: the brand clock (washing or lights all day, which
+  // only remembers the day's first job) and the older clock with only the job. Core sets the brand
+  // clock's time against the brand's finished visits that day, the older clock's against its job's.
+  entries.push(
+    ...(await everyRow(() =>
+      db.from("time_entries").select("visit_id, job_id, user_id, started_at, ended_at, category").eq("company_id", companyId).is("visit_id", null).not("category", "in", "(drive,break)").gte("started_at", dayStart(from, tz)).lt("started_at", dayStart(addDays(to, 1), tz)),
+    )),
+  );
+  for (const part of chunks(doneIds)) entries.push(...(await everyRow(() => db.from("time_entries").select("visit_id, job_id, user_id, started_at, ended_at, category").eq("company_id", companyId).in("visit_id", part))));
+  const jobOf = new Map(jobs.map((j) => [j.id, j]));
+  const brandOf = (v: (typeof done)[number]) => {
+    const job = v.job_id ? jobOf.get(v.job_id) : undefined;
+    return job ? brandOfWords(job.title, ...job.lines.map((l) => l.name)) : brandOfWords(v.title);
+  };
+  const visits = new Map([...siblings, ...done].map((v) => [v.id, v]));
+  return {
+    visits: [...visits.values()].map((v) => ({ id: v.id, jobId: v.job_id, day: visitDay(v, tz), status: v.status, kind: v.kind, price: v.price === null ? null : Number(v.price), brand: brandOf(v) })),
+    jobs: jobs.map((j) => ({ id: j.id, total: lineTotal(j.lines), perVisit: billsByVisit(j), monthly: monthlyPlan(j) })),
+    entries: entries.map((e) => ({ visitId: e.visit_id, jobId: e.job_id, userId: e.user_id, startedAt: e.started_at, endedAt: e.ended_at, category: e.category })),
+  };
+}
+
+/* ------------------------------------------------------------ Weekly reviews */
+
+export interface TeamPerson {
+  userId: string;
+  name: string;
+  active: boolean;
+  role: string;
+}
+
+export interface ReviewsData {
+  /** The last 8 weeks' reviews, both kinds (review_board). */
+  reviews: CreditReview[];
+  /** The team, for names and "Who earned it". */
+  team: TeamPerson[];
+}
+
+/** The first day of the 8 weeks the card's chart shows. */
+export const reviewsSince = (today: string) => addDays(weekOf(today).from, -49);
+
+export async function loadReviews(companyId: string, today: string): Promise<ReviewsData> {
+  const [rows, team] = await Promise.all([
+    supabase().rpc("review_board", { p_company: companyId, p_from: reviewsSince(today), p_to: weekOf(today).to }).then(unwrap),
+    api.get<Array<{ user_id: string; role: string; active: boolean; profile: { full_name: string } | null }>>("/team"),
+  ]);
+  return {
+    reviews: rows.map((r) => ({
+      kind: r.kind === "google" ? "google" : "logged",
+      id: r.id,
+      day: r.reviewed_on,
+      rating: r.rating,
+      reviewer: r.reviewer,
+      clientId: r.client_id,
+      clientName: r.client_name,
+      text: r.comment,
+      source: r.source,
+      credited: r.credited ?? [],
+      auto: r.auto,
+    })),
+    team: team.map((m) => ({ userId: m.user_id, name: m.profile?.full_name || "Team member", active: m.active, role: m.role })),
+  };
+}
+
+/**
+ * "Who earned it", the usual guess: everyone who worked the customer's latest job with a visit
+ * finished or under way in the 60 days up to `onDay` (core reviewCredits.ts latestJobCrew). Empty
+ * when there's no such job. Read as the person logging the review (the office sees visits, crews
+ * and the clock).
+ */
+export async function loadReviewCrew(companyId: string, tz: string, clientId: string, onDay: string): Promise<string[]> {
+  const db = supabase();
+  const jobs = await everyRow(() => db.from("jobs").select("id").eq("company_id", companyId).eq("client_id", clientId));
+  if (!jobs.length) return [];
+  const since = addDays(onDay, -CREDIT_LOOKBACK_DAYS);
+  // Every page of every job's worked visits in the window, so a long-standing customer's newest
+  // visit is never cut off.
+  const visits: Array<{ id: string; job_id: string | null; scheduled_on: string | null; completed_at: string | null; status: string; kind: string; crew_id: string | null; assignees: Array<{ user_id: string }> }> = [];
+  for (const part of chunks(jobs.map((j) => j.id)))
+    visits.push(
+      ...(await everyRow(() =>
+        db.from("visits").select("id, job_id, scheduled_on, completed_at, status, kind, crew_id, assignees:visit_assignees(user_id)").eq("company_id", companyId).in("job_id", part).in("status", ["completed", "in_progress"]).or(`scheduled_on.gte.${since},scheduled_on.is.null`),
+      )),
+    );
+  if (!visits.length) return [];
+  const crewIds = [...new Set(visits.map((v) => v.crew_id).filter((id): id is string => Boolean(id)))];
+  const crewMembers: Array<{ crew_id: string; user_id: string }> = [];
+  const clocks: Array<{ visit_id: string | null; user_id: string }> = [];
+  for (const part of chunks(crewIds)) crewMembers.push(...(await everyRow(() => db.from("crew_members").select("crew_id, user_id").eq("company_id", companyId).in("crew_id", part), { key: ["crew_id", "user_id"] })));
+  // Who clocked in only adds to the guess: if the clock can't be read, the visits' people still are.
+  try {
+    for (const part of chunks(visits.map((v) => v.id))) clocks.push(...(await everyRow(() => db.from("time_entries").select("visit_id, user_id").eq("company_id", companyId).in("visit_id", part))));
+  } catch {
+    clocks.length = 0;
+  }
+  const crews = new Map<string, string[]>();
+  for (const m of crewMembers) crews.set(m.crew_id, [...(crews.get(m.crew_id) ?? []), m.user_id]);
+  const rows: CrewVisit[] = visits.map((v) => ({ id: v.id, jobId: v.job_id, day: visitDay(v, tz), status: v.status, kind: v.kind, crewId: v.crew_id, assignees: v.assignees.map((a) => a.user_id) }));
+  return latestJobCrew({ visits: rows, crews, clocked: clocks.map((c) => ({ visitId: c.visit_id, userId: c.user_id })), onDay })?.userIds ?? [];
+}
+
+export interface LoggedReview {
+  day: string;
+  rating: number;
+  clientId: string | null;
+  reviewer: string;
+  text: string;
+  source: ReviewSource;
+  earnedBy: string[];
+}
+
+/**
+ * Saves a review typed in, then who earned it (owners, admins and the office: the database says so
+ * too). Two steps, so `savedId` is the review when the first already went through on an earlier
+ * try: then only who earned it is saved, and the review is never logged twice. `onSaved` hears the
+ * new review's id as soon as it's saved, before who earned it is.
+ */
+export async function logReview(companyId: string, review: LoggedReview, savedId?: string | null, onSaved?: (id: string) => void): Promise<string> {
+  const db = supabase();
+  const id =
+    savedId ??
+    unwrap(
+      await db.from("logged_reviews").insert({ company_id: companyId, reviewed_on: review.day, rating: review.rating, client_id: review.clientId, reviewer_name: review.reviewer.trim(), comment: review.text.trim() || null, source: review.source }).select("id").single(),
+    ).id;
+  if (!savedId) onSaved?.(id);
+  // On a retry, always set who earned it (even nobody), so it ends up as ticked now.
+  if (review.earnedBy.length || savedId) await setReviewCredits(companyId, "logged", id, review.earnedBy);
+  return id;
+}
+
+/** Who earned a review now: everyone at once (set_review_credits). None clears it. */
+export async function setReviewCredits(companyId: string, kind: "logged" | "google", reviewId: string, userIds: readonly string[]) {
+  unwrap(await supabase().rpc("set_review_credits", { p_company: companyId, p_kind: kind, p_review: reviewId, p_users: [...userIds] }));
+}
+
+/** "$10", or "$12.50" for a bonus with cents. */
+export const bonusMoney = (n: number) => (Number.isInteger(n) ? formatMoney(n) : formatMoneyCents(n));
+
+/** The crew's own reviews in a range of days (their home page's line): their credits there. */
+export async function loadOwnCredits(companyId: string, userId: string, from: string, to: string) {
+  const rows = unwrap(await supabase().from("review_credits").select("user_id, reviewed_on").eq("company_id", companyId).eq("user_id", userId).gte("reviewed_on", from).lte("reviewed_on", to));
+  return rows.map((r) => ({ userId: r.user_id, day: r.reviewed_on }));
 }

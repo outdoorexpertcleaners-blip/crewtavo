@@ -45,6 +45,10 @@ const { HomePage } = await import("../src/features/home/HomePage");
 const { cardSpan, CustomizeList, GlancePage, greeting } = await import("../src/features/home/glance/GlancePage");
 const { glanceAccess, homeKey, isShownCalendar, resetPrefs, safeLink, savePrefs, seesGlance } = await import("../src/features/home/glance/data");
 const { goalMonths, monthFromInput, monthLabel, spendSources } = await import("../src/features/settings/salesTargets");
+const { CrewHoursCard } = await import("../src/features/home/glance/CrewHoursCard");
+const { creditChoices, crewKey, earnedChoice, eligibleGuess, LogReviewDialog, ReviewsCard } = await import("../src/features/home/glance/ReviewsCard");
+const { logReview } = await import("../src/features/home/glance/data");
+const { bonusFromInput } = await import("../src/features/settings/ReviewBonusSettings");
 type Data = typeof import("../src/features/home/glance/data");
 type SalesData = Awaited<ReturnType<Data["loadSales"]>>;
 type ScheduleData = Awaited<ReturnType<Data["loadSchedule"]>>;
@@ -70,6 +74,8 @@ function render(element: ReactElement, data: { schedule?: ScheduleData; sales?: 
   client.setQueryData(homeKey(COMPANY, "money", today), { invoices: [], payments: [] });
   client.setQueryData(homeKey(COMPANY, "targets", today), { goals: [], spend: [] });
   client.setQueryData(homeKey(COMPANY, "history", today), emptyHistory);
+  client.setQueryData(homeKey(COMPANY, "crewhours", today), { visits: [], jobs: [], entries: [] });
+  client.setQueryData(homeKey(COMPANY, "reviews", today), { reviews: [], team: [] });
   client.setQueryData(["dashboard", COMPANY], EMPTY_DASHBOARD);
   return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, element)));
 }
@@ -81,19 +87,21 @@ beforeEach(() => {
 });
 
 describe("who sees what", () => {
+  const none = { sales: false, numbers: false, money: false, editTargets: false, connectCalendars: false, crewHours: false, reviews: false, logReviews: false };
+
   it("gives owners everything", () => {
-    expect(glanceAccess({ role: "owner", permissions: [] })).toEqual({ sales: true, numbers: true, money: true, editTargets: true, connectCalendars: true });
+    expect(glanceAccess({ role: "owner", permissions: [] })).toEqual({ sales: true, numbers: true, money: true, editTargets: true, connectCalendars: true, crewHours: true, reviews: true, logReviews: true });
     expect(seesGlance({ role: "owner" })).toBe(true);
   });
 
-  it("gives the office the numbers only with Finance and metrics, and the goals stay the owner's and admins'", () => {
-    expect(glanceAccess({ role: "office", permissions: ["sales", "invoices", "reports"] })).toEqual({ sales: true, numbers: true, money: true, editTargets: false, connectCalendars: false });
-    expect(glanceAccess({ role: "office", permissions: ["sales", "invoices"] })).toMatchObject({ numbers: false, money: true });
-    expect(glanceAccess({ role: "admin", permissions: ["sales"] })).toEqual({ sales: true, numbers: false, money: false, editTargets: false, connectCalendars: false });
+  it("keeps the money tiles and revenue per crew-hour to owners and admins: never the office, even with Finance and metrics", () => {
+    expect(glanceAccess({ role: "admin", permissions: ["sales", "invoices", "reports"] })).toEqual({ ...none, sales: true, numbers: true, money: true, editTargets: true, crewHours: true, reviews: true, logReviews: true });
+    expect(glanceAccess({ role: "office", permissions: ["sales", "invoices", "reports"] })).toEqual({ ...none, sales: true, reviews: true, logReviews: true });
+    expect(glanceAccess({ role: "admin", permissions: ["sales"] })).toEqual({ ...none, sales: true, reviews: true, logReviews: true });
   });
 
-  it("gives the numbers only with the quotes they're worked out from", () => {
-    expect(glanceAccess({ role: "office", permissions: ["invoices", "reports"] })).toMatchObject({ sales: false, numbers: false, money: true });
+  it("gives the numbers only with the quotes they're worked out from, and the crew-hours with Finance and metrics", () => {
+    expect(glanceAccess({ role: "admin", permissions: ["invoices", "reports"] })).toMatchObject({ sales: false, numbers: false, money: true, crewHours: true });
   });
 
   it("offers to connect a calendar only to admins with the apps area", () => {
@@ -101,8 +109,8 @@ describe("who sees what", () => {
     expect(glanceAccess({ role: "office", permissions: ["apps", "sales"] }).connectCalendars).toBe(false);
   });
 
-  it("gives an estimator leads and quotes but no money", () => {
-    expect(glanceAccess({ role: "estimator", permissions: ["sales", "schedule"] })).toEqual({ sales: true, numbers: false, money: false, editTargets: false, connectCalendars: false });
+  it("gives an estimator leads, quotes and the reviews, but no money and no logging reviews", () => {
+    expect(glanceAccess({ role: "estimator", permissions: ["sales", "schedule", "reports", "invoices"] })).toEqual({ ...none, sales: true, reviews: true });
   });
 
   it("keeps the crew on their own home", () => {
@@ -123,7 +131,7 @@ describe("the home page", () => {
   it("shows the owner an honest empty glance before there's any data, with no weather anywhere", () => {
     const html = text(render(createElement(HomePage)));
     expect(html).toMatch(/Good (morning|afternoon|evening), Will/);
-    for (const words of ["Both", "Christmas Lights", "Pressure Washing", "Customize", "New leads today", "Not contacted", "Everyone reached", "Estimates to send", "Jobs today", "Nothing booked", "Collected today", "Money owed", "Nothing on the schedule today", "Tomorrow: 0 jobs, 0 estimates", "Connect Google Calendar", "Sold this month", "Set a goal", "Close rate, last 30 days", "Average ticket, last 30 days", "Cost per customer, this month", "Add this month's ad spend", "This month · Christmas Lights", "This month · Pressure Washing", "Follow-ups", "No quotes waiting", "Never priced: 0", "Nobody owes you anything"]) {
+    for (const words of ["Both", "Christmas Lights", "Pressure Washing", "Customize", "New leads today", "Not contacted", "Everyone reached", "Estimates to send", "Jobs today", "Nothing booked", "Collected today", "Money owed", "Nothing on the schedule today", "Tomorrow: 0 jobs, 0 estimates", "Connect Google Calendar", "Sold this month", "Set a goal", "Close rate, last 30 days", "Average ticket, last 30 days", "Cost per customer, this month", "Add this month's ad spend", "This month · Christmas Lights", "This month · Pressure Washing", "Follow-ups", "No quotes waiting", "Never priced: 0", "Nobody owes you anything", "Revenue per crew-hour", "Fills in once the crew clocks in on jobs in the app", "Weekly reviews", "This week: 0 reviews", "Log a review", "Bonus this week ($10 a review)"]) {
       expect(html).toContain(words);
     }
     expect(html).not.toMatch(/weather/i);
@@ -143,13 +151,23 @@ describe("the home page", () => {
     expect(html).not.toContain("Money owed");
   });
 
-  it("shows the office with Finance and metrics but not quotes no sales tiles, rather than tiles that never fill", () => {
-    me.role = "office";
+  it("shows an admin with Finance and metrics but not quotes no sales tiles, rather than tiles that never fill", () => {
+    me.role = "admin";
     me.permissions = ["invoices", "reports"];
     const html = text(render(createElement(GlancePage)));
     expect(html).not.toContain("Sold this month");
     expect(html).not.toContain("This month ·");
     expect(html).toContain("Money owed");
+  });
+
+  it("shows the office no money at all, even with Finance and metrics and invoices, but does show the reviews", () => {
+    me.role = "office";
+    me.permissions = ["sales", "invoices", "reports"];
+    const html = text(render(createElement(GlancePage)));
+    for (const words of ["Sold this month", "Close rate", "Average ticket", "Cost per customer", "This month ·", "Collected today", "Money owed", "Revenue per crew-hour"]) expect(html).not.toContain(words);
+    expect(html).toContain("Follow-ups");
+    expect(html).toContain("Weekly reviews");
+    expect(html).toContain("Log a review");
   });
 
   it("tells the office no calendar is connected, without a link to a settings page they don't have", () => {
@@ -167,13 +185,11 @@ describe("the home page", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Loading your layout…"[^>]*>.*?Customize/);
   });
 
-  it("doesn't offer the pencil on the month's goal to the office, but does to the owner", () => {
+  it("offers the pencil on the month's goal to the owner and admins", () => {
     expect(render(createElement(GlancePage))).toContain("Change this month&#x27;s lights goal");
-    me.role = "office";
+    me.role = "admin";
     me.permissions = ["sales", "invoices", "reports"];
-    const html = render(createElement(GlancePage));
-    expect(html).toContain("This month · Christmas Lights");
-    expect(html).not.toContain("Change this month&#x27;s lights goal");
+    expect(render(createElement(GlancePage))).toContain("Change this month&#x27;s lights goal");
   });
 
   it("splits today's schedule by crew, then Unassigned, then the Google Calendar estimates, and counts tomorrow", () => {
@@ -308,5 +324,220 @@ describe("sales goals and ad spend settings", () => {
     expect(monthFromInput("2026-12")).toBe("2026-12-01");
     expect(monthFromInput("2026-13")).toBeNull();
     expect(monthFromInput("")).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------ Revenue per crew-hour */
+
+describe("revenue per crew-hour", () => {
+  // Wednesday, December 2, 2026: the week is Monday Nov 30 to Sunday Dec 6.
+  const DAY = "2026-12-02";
+  const iso = (day: string, time: string) => new Date(`${day}T${time}:00-05:00`).toISOString();
+  const data = {
+    visits: [
+      { id: "a", jobId: null, day: DAY, status: "completed", kind: "job", price: 600, brand: "washing" as const },
+      { id: "b", jobId: null, day: "2026-12-01", status: "completed", kind: "job", price: 900, brand: "lights" as const },
+      { id: "c", jobId: null, day: "2026-11-24", status: "completed", kind: "job", price: 400, brand: "washing" as const },
+    ],
+    jobs: [],
+    entries: [
+      { visitId: "a", jobId: null, userId: "u1", startedAt: iso(DAY, "08:00"), endedAt: iso(DAY, "12:00"), category: "washing" },
+      { visitId: "b", jobId: null, userId: "u1", startedAt: iso("2026-12-01", "08:00"), endedAt: iso("2026-12-01", "11:00"), category: "lights" },
+      { visitId: "c", jobId: null, userId: "u1", startedAt: iso("2026-11-24", "08:00"), endedAt: iso("2026-11-24", "12:00"), category: "washing" },
+    ],
+  };
+  const show = (props: Partial<Parameters<typeof CrewHoursCard>[0]> = {}) =>
+    text(renderToStaticMarkup(createElement(CrewHoursCard, { brand: "both", today: DAY, tz: TZ, data, ...props })));
+
+  it("shows this week's $ per crew-hour against last week's, with a chip for each day", () => {
+    const html = show();
+    // $1,500 over 7 hours this week; last week $400 over 4.
+    expect(html).toContain("This week, Monday to Sunday");
+    expect(html).toContain("$214 / crew-hour");
+    expect(html).toContain("$1,500 from 2 finished job visits · 7 crew-hours");
+    expect(html).toContain("Last week $100 / crew-hour");
+    expect(html).toContain("▲ $114 vs last week");
+    for (const d of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) expect(html).toContain(d);
+    expect(html).not.toContain("Fills in once");
+  });
+
+  it("shows a day's revenue, crew-hours and $ per hour when it's tapped", () => {
+    const html = show({ initialDay: "2026-12-01" });
+    expect(html).toContain("Tuesday, Dec 1");
+    expect(html).toContain("$300 / crew-hour");
+    expect(html).toContain("$900 from 1 finished job visit · 3 crew-hours");
+    expect(html).not.toContain("Last week");
+    const raw = renderToStaticMarkup(createElement(CrewHoursCard, { brand: "both", today: DAY, tz: TZ, data, initialDay: "2026-12-01" }));
+    expect(raw).toMatch(/aria-pressed="true"[^>]*aria-label="Tuesday, Dec 1: \$900, 3 crew-hours, \$300 a crew-hour"/);
+  });
+
+  it("goes by the brand switch", () => {
+    expect(show({ brand: "washing" })).toContain("$150 / crew-hour");
+    expect(show({ brand: "lights" })).toContain("$300 / crew-hour");
+  });
+
+  it("is honest before anyone clocks in on a job", () => {
+    const html = show({ data: { ...data, entries: [] } });
+    expect(html).toContain("– / crew-hour");
+    expect(html).toContain("Fills in once the crew clocks in on jobs in the app.");
+    const nothing = show({ data: { visits: [], jobs: [], entries: [] } });
+    expect(nothing).toContain("No finished jobs yet this week");
+  });
+});
+
+/* ------------------------------------------------------------ Weekly reviews */
+
+describe("weekly reviews", () => {
+  const DAY = "2026-12-02";
+  const team = [
+    { userId: "mike", name: "Mike Lee", active: true, role: "field_crew" },
+    { userId: "ana", name: "Ana Ruiz", active: true, role: "crew_lead" },
+    { userId: "old", name: "Old Hand", active: false, role: "field_crew" },
+    { userId: "sub", name: "Sub Guy", active: true, role: "subcontractor" },
+  ];
+  const review = (over: Record<string, unknown>) => ({ kind: "logged" as const, id: "r", day: DAY, rating: 5, reviewer: "Ann Ray", clientId: null, clientName: null, text: null, source: "google", credited: [] as string[], ...over });
+  const data = {
+    team,
+    reviews: [
+      review({ id: "r1", clientName: "Ann Ray", text: "Spotless driveway, great crew", credited: ["mike", "ana"] }),
+      review({ id: "r2", kind: "google", reviewer: "Bo Fox", rating: 4, day: "2026-11-30", credited: ["mike"], auto: true }),
+      review({ id: "r3", kind: "google", reviewer: null, day: "2026-12-01" }),
+      review({ id: "r4", day: "2026-11-20", credited: ["ana"] }),
+    ],
+  };
+  const show = (props: Partial<Parameters<typeof ReviewsCard>[0]> = {}) =>
+    renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, null, createElement(ReviewsCard, { today: DAY, tz: TZ, data, bonus: 10, canLog: true, companyId: COMPANY, ...props }))));
+
+  it("counts this week's reviews, lists them with stars and who earned them, and adds up the bonuses", () => {
+    const html = text(show());
+    expect(html).toContain("This week: 3 reviews");
+    expect(html).toContain("Ann Ray");
+    expect(html).toContain("Spotless driveway, great crew");
+    expect(html).toContain("Earned by Mike, Ana");
+    expect(html).toContain("Bo Fox");
+    expect(html).toContain("Earned by Mike (from their last job)");
+    expect(html).toContain("A Google user");
+    // Each person credited earns the whole $10.
+    expect(html).toContain("Mike 2 · $20");
+    expect(html).toContain("Ana 1 · $10");
+    expect(html).toContain("Log a review");
+    expect(show()).toContain('aria-label="5 out of 5 stars"');
+    // Last week's isn't in this week's list.
+    expect(html).not.toContain("Nov 20");
+  });
+
+  it("draws 8 weeks of reviews", () => {
+    expect(show()).toContain('aria-label="Reviews a week, the last 8 weeks: 0, 0, 0, 0, 0, 1, 0, 3"');
+  });
+
+  it("asks 'Who earned it?' with a button for the office, and only says it to an estimator", () => {
+    expect(show()).toMatch(/<button[^>]*>Who earned it\?<\/button>/);
+    const estimator = show({ canLog: false });
+    expect(estimator).toContain("Who earned it?");
+    expect(estimator).not.toMatch(/<button[^>]*>Who earned it\?<\/button>/);
+    expect(estimator).not.toContain("Log a review");
+    // In amber like the button, not the red that means late.
+    expect(estimator).not.toMatch(/class="[^"]*late[^"]*">Who earned it\?/);
+  });
+
+  it("is empty but useful before any review", () => {
+    const html = text(show({ data: { team, reviews: [] } }));
+    expect(html).toContain("This week: 0 reviews");
+    expect(html).toContain("No reviews yet this week.");
+    expect(html).toContain("nobody yet");
+  });
+
+  it("offers the team, not subs or people who left, as who earned it (unless already credited)", () => {
+    expect(creditChoices(team).map((p) => p.userId)).toEqual(["ana", "mike"]);
+    expect(creditChoices(team, ["old"]).map((p) => p.userId)).toEqual(["ana", "mike", "old"]);
+  });
+
+  it("ticks the guess until someone changes the boxes, and then keeps their choice", () => {
+    expect(earnedChoice(null, ["mike", "ana"])).toEqual(["mike", "ana"]);
+    expect(earnedChoice(null, undefined)).toEqual([]);
+    expect(earnedChoice(["ana"], ["mike", "ana"])).toEqual(["ana"]);
+    expect(earnedChoice([], ["mike"])).toEqual([]);
+  });
+
+  it("opens Log a review with today's date, 5 stars, Google, and everyone from the customer's last job ticked", () => {
+    const client = new QueryClient();
+    // The guess had a sub and someone who has left on that job too: neither is ticked.
+    client.setQueryData(crewKey(COMPANY, "c-ann", DAY), ["mike", "sub", "old"]);
+    const html = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(LogReviewDialog, { open: true, onClose: () => {}, companyId: COMPANY, tz: TZ, today: DAY, team, initial: { client: { id: "c-ann", display_name: "Ann Ray" } } }))),
+    );
+    expect(html).toContain(`value="${DAY}"`);
+    expect(html).toMatch(/aria-checked="true" tabindex="0" aria-label="5 stars"/);
+    // One Tab stop for the stars: the others are reached with the arrow keys.
+    expect(html.match(/role="radio" aria-checked="false" tabindex="-1"/g)).toHaveLength(4);
+    expect(html).not.toContain('aria-label="Stars"');
+    expect(html).toMatch(/<option value="google" selected="">Google<\/option>/);
+    expect(html).toContain('value="Ann Ray"');
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>Mike Lee/);
+    expect(html).toMatch(/<input type="checkbox"\/>Ana Ruiz/);
+    expect(text(html)).toContain("Ticked: everyone who worked their last job.");
+    expect(html).not.toContain("Sub Guy");
+    expect(html).not.toContain("Old Hand");
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Log review/);
+  });
+
+  it("waits for the last job's crew before Log review can save", () => {
+    // Nothing known yet for this customer: the lookup is still running.
+    const html = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, null, createElement(LogReviewDialog, { open: true, onClose: () => {}, companyId: COMPANY, tz: TZ, today: DAY, team, initial: { client: { id: "c-slow", display_name: "Slow Lookup" } } }))),
+    );
+    expect(text(html)).toContain("Looking up who worked their last job");
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""|<button[^>]*disabled=""[^>]*type="submit"/);
+  });
+
+  it("keeps only people who can be ticked from the guess", () => {
+    expect(eligibleGuess(["mike", "sub", "old", "ana"], team)).toEqual(["mike", "ana"]);
+    expect(eligibleGuess(undefined, team)).toBeUndefined();
+  });
+
+  it("on a retry after the review saved, only saves who earned it (never logs it twice)", async () => {
+    const saved: string[] = [];
+    // The test's database has no insert: a second logged review would throw.
+    await expect(logReview(COMPANY, { day: DAY, rating: 5, clientId: null, reviewer: "Ann", text: "", source: "google", earnedBy: ["mike"] }, "r-saved", (id) => saved.push(id))).resolves.toBe("r-saved");
+    expect(saved).toEqual([]);
+  });
+
+  it("says so when the customer had no job in 60 days", () => {
+    const client = new QueryClient();
+    client.setQueryData(crewKey(COMPANY, "c-new", DAY), []);
+    const html = text(renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(LogReviewDialog, { open: true, onClose: () => {}, companyId: COMPANY, tz: TZ, today: DAY, team, initial: { client: { id: "c-new", display_name: "New Person" } } }))),
+    ));
+    expect(html).toContain("Nobody worked a job for them in the last 60 days");
+  });
+
+  it("shows the crew their own reviews this week on their home", () => {
+    me.role = "field_crew";
+    const client = new QueryClient();
+    client.setQueryData(["dashboard", COMPANY], EMPTY_DASHBOARD);
+    const monday = addDays(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
+    client.setQueryData(["home", COMPANY, "own-reviews", "u-will", monday], [{ userId: "u-will", day: today }, { userId: "u-will", day: monday }]);
+    const html = text(renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(HomePage)))));
+    expect(html).toContain("Your reviews this week: 2 (bonus $20)");
+    expect(html).not.toContain("Weekly reviews");
+  });
+
+  it("doesn't show a subcontractor a review count they can't earn", () => {
+    me.role = "subcontractor";
+    const client = new QueryClient();
+    client.setQueryData(["dashboard", COMPANY], EMPTY_DASHBOARD);
+    const monday = addDays(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
+    client.setQueryData(["home", COMPANY, "own-reviews", "u-will", monday], []);
+    const html = text(renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(HomePage)))));
+    expect(html).not.toContain("Your reviews this week");
+  });
+
+  it("reads the bonus typed in Settings", () => {
+    expect(bonusFromInput("10")).toBe(10);
+    expect(bonusFromInput("$12.50")).toBe(12.5);
+    expect(bonusFromInput("0")).toBe(0);
+    expect(bonusFromInput("1001")).toBeNull();
+    expect(bonusFromInput("ten")).toBeNull();
+    expect(bonusFromInput("")).toBeNull();
   });
 });

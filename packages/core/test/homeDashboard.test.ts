@@ -445,8 +445,14 @@ describe("the saved layout", () => {
   it("drops cards the app no longer has and puts new ones back where they belong", () => {
     const saved = { order: ["owed", "gone", "today", "owed"], hidden: ["kpis", "gone"] };
     const layout = readLayout(saved);
-    expect(layout.order).toEqual(["owed", "attention", "today", "schedule", "kpis", "month", "followups"]);
+    expect(layout.order).toEqual(["owed", "attention", "today", "schedule", "kpis", "month", "crewhours", "reviews", "followups"]);
     expect(layout.hidden).toEqual(["kpis"]);
+  });
+
+  it("adds the crew-hour and reviews cards to a layout saved before they existed, after This month", () => {
+    const layout = readLayout({ order: ["today", "schedule", "kpis", "month", "followups", "owed", "attention"], hidden: ["owed"] });
+    expect(layout.order).toEqual(["today", "schedule", "kpis", "month", "crewhours", "reviews", "followups", "owed", "attention"]);
+    expect(layout.hidden).toEqual(["owed"]);
   });
 
   it("moves and hides cards", () => {

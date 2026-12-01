@@ -166,6 +166,49 @@ button.row:hover, a.row:hover { color: inherit; background: var(--glass-border);
 .brandChip[data-brand="washing"] { background: var(--glance-blue-tint); color: var(--glance-blue); }
 .brandChip[data-brand="lights"] { background: var(--glance-red-tint); color: var(--glance-red); }
 
+/* ---- Revenue per crew-hour ---- */
+.rateRow { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; justify-content: space-between; }
+.perHour { font-size: var(--fs-14); font-weight: 600; color: var(--text-2); letter-spacing: 0; }
+.lastWeek { display: grid; gap: 4px; justify-items: end; }
+@media (max-width: 640px) { .lastWeek { justify-items: start; } }
+.dayChips { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.dayChip { display: grid; gap: 2px; justify-items: center; padding: 8px 2px 6px; border-radius: 12px; border: 1px solid var(--glass-line); background: var(--glass-strong); color: var(--text-2); font: inherit; cursor: pointer; min-width: 0; transition: background var(--dur-fast), border-color var(--dur-fast); }
+.dayChip:hover { background: var(--glass-border); }
+.dayChip[aria-pressed="true"] { border-color: var(--glance-blue); background: var(--glance-blue-tint); color: var(--ink); }
+.dayChip[data-today] .dayLabel { color: var(--glance-blue); }
+.dayBar { position: relative; width: 14px; height: 40px; border-radius: 4px; background: var(--glass-line); overflow: hidden; }
+.dayBar span { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 4px; background: var(--glance-blue); }
+.dayLabel { font-size: var(--fs-12); font-weight: 700; }
+.dayRate { font-size: var(--fs-11); font-variant-numeric: tabular-nums; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* ---- Weekly reviews ---- */
+.weekBars { display: grid; grid-template-columns: repeat(8, 22px); gap: 6px; align-items: end; height: 64px; }
+.weekBar { position: relative; display: grid; grid-template-rows: 1fr auto; height: 100%; justify-items: center; gap: 2px; }
+.weekBarFill { align-self: end; width: 100%; border-radius: 4px 4px 2px 2px; background: color-mix(in srgb, var(--glance-blue) 45%, transparent); }
+.weekBar[data-now] .weekBarFill { background: var(--glance-blue); }
+.weekBarLabel { font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stars { color: #f5a623; letter-spacing: 1px; font-size: var(--fs-13); flex: none; }
+.starsOff { color: var(--text-3); opacity: 0.45; }
+/* A review row: the name shrinks with "…" so the stars and the source chip stay, and on a phone
+   the button drops under the words instead of squeezing the name to nothing. */
+.reviewName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reviewSub { font-size: var(--fs-12); color: var(--text-3); overflow-wrap: anywhere; }
+.needsWho { font-size: var(--fs-12); font-weight: 700; color: var(--amber); white-space: nowrap; }
+@media (max-width: 640px) {
+  .reviewItem { grid-template-columns: minmax(0, 1fr); }
+  .reviewItem .itemRight { justify-items: start; }
+}
+.sourceChip { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--radius-pill); font-size: var(--fs-11); font-weight: 700; background: var(--fill-2); color: var(--text-2); flex: none; }
+.reviewText { font-size: var(--fs-13); color: var(--text-2); overflow-wrap: anywhere; }
+.whoEarned { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 40%, transparent); background: var(--amber-tint, transparent); white-space: nowrap; }
+.earned { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.earnedList { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 12px; }
+.earnedPerson { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
+.starPicker { display: flex; gap: 4px; }
+.starPicker button { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text-3); font-size: 20px; line-height: 1; cursor: pointer; }
+.starPicker button[data-on] { color: #f5a623; }
+.starPicker button[aria-checked="true"] { border-color: #f5a623; }
+
 /* ---- Customize ---- */
 .custom { display: grid; gap: 6px; }
 .customRow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: var(--radius-control); border: 1px solid var(--border); background: var(--surface); }

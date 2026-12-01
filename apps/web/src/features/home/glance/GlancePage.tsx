@@ -11,11 +11,17 @@
  *   4. Sales numbers: sold this month against the month's goal, close rate, average ticket and cost
  *      per customer, each against the same days before.
  *   5. This month, a card per brand: a ring of sold against the goal (the pencil changes the goal).
- *   6. Follow-ups: quotes sent with no answer, 3, 7 or 30+ days on.
- *   7. Money owed: unpaid invoices and deposits, most overdue first.
- *   8. Needs attention, only when there's something (autopay, equipment, visit changes, approvals).
+ *   6. Revenue per crew-hour: this week's $ per clocked crew-hour on finished jobs, a day at a time,
+ *      against last week (CrewHoursCard.tsx).
+ *   7. Weekly reviews: this week's reviews, 8 weeks of them, who earned each and the week's bonus,
+ *      and Log a review (ReviewsCard.tsx).
+ *   8. Follow-ups: quotes sent with no answer, 3, 7 or 30+ days on.
+ *   9. Money owed: unpaid invoices and deposits, most overdue first.
+ *  10. Needs attention, only when there's something (autopay, equipment, visit changes, approvals).
  * No weather anywhere, on purpose. The sums are core homeDashboard.ts's; the reads are ./data.ts.
- * Money cards are only for people with those areas (data.ts glanceAccess).
+ * Money cards (the sales tiles, This month, Collected today, Money owed, revenue per crew-hour) are
+ * the owner's and admins' only, with those areas; the reviews card is the whole office's (data.ts
+ * glanceAccess).
  */
 import {
   averageTicket,
@@ -61,6 +67,7 @@ import {
   visitKind,
 } from "@crewtavo/core/homeDashboard";
 import type { Brand } from "@crewtavo/core/pipeline";
+import { reviewBonus } from "@crewtavo/core/reviewCredits";
 import { addDays } from "@crewtavo/core/time";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -84,8 +91,10 @@ import {
   DEFAULT_PREFS,
   glanceAccess,
   homeKey,
+  loadCrewHours,
   loadMoney,
   loadHistory,
+  loadReviews,
   loadPrefs,
   loadSales,
   loadSchedule,
@@ -102,7 +111,9 @@ import {
   type ScheduleData,
   type TargetsData,
 } from "./data";
+import { CrewHoursCard } from "./CrewHoursCard";
 import styles from "./Glance.module.css";
+import { ReviewsCard, reviewsKey } from "./ReviewsCard";
 
 /** "Good morning" before noon, "Good afternoon" until 5, then "Good evening", in the company's zone. */
 export function greeting(timeZone: string, now = new Date()) {
@@ -119,6 +130,8 @@ const CARD_ACCESS: Record<HomeCard, (a: GlanceAccess) => boolean> = {
   schedule: () => true,
   kpis: (a) => a.numbers,
   month: (a) => a.numbers,
+  crewhours: (a) => a.crewHours,
+  reviews: (a) => a.reviews,
   followups: (a) => a.sales,
   owed: (a) => a.money,
   attention: () => true,
@@ -181,6 +194,8 @@ export function GlancePage() {
   const sales = useQuery({ queryKey: homeKey(company.id, "sales", today), queryFn: () => loadSales(company.id, tz, today), enabled: access.sales, refetchInterval: 120_000 });
   const money = useQuery({ queryKey: homeKey(company.id, "money", today), queryFn: () => loadMoney(company.id, tz, today), enabled: access.money, refetchInterval: 120_000 });
   const targets = useQuery({ queryKey: homeKey(company.id, "targets", today), queryFn: () => loadTargets(company.id, today), enabled: access.numbers });
+  const crewHours = useQuery({ queryKey: homeKey(company.id, "crewhours", today), queryFn: () => loadCrewHours(company.id, tz, today), enabled: access.crewHours, refetchInterval: 300_000 });
+  const reviews = useQuery({ queryKey: reviewsKey(company.id, today), queryFn: () => loadReviews(company.id, today), enabled: access.reviews, refetchInterval: 300_000 });
   const history = useQuery({ queryKey: homeKey(company.id, "history", today), queryFn: () => loadHistory(company.id, tz, today), enabled: access.numbers, staleTime: 10 * 60_000, meta: { silent: true } });
 
   const brand = current.brand;
@@ -193,6 +208,9 @@ export function GlancePage() {
     schedule: <ScheduleCard key="schedule" brand={brand} today={today} tz={tz} data={schedule.data} pending={schedule.isPending} error={schedule.error} retry={() => schedule.refetch()} canConnect={access.connectCalendars} />,
     kpis: <KpiTiles key="kpis" brand={brand} today={today} tz={tz} sales={sales.data} targets={targets.data} history={history.data} pending={sales.isPending} error={sales.error} retry={() => sales.refetch()} />,
     month: <MonthCards key="month" brand={brand} today={today} tz={tz} sales={sales.data} targets={targets.data} schedule={schedule.data} rebook={history.data?.rebook} canEdit={access.editTargets} companyId={company.id} error={sales.error} retry={() => sales.refetch()} />,
+    crewhours: <CrewHoursCard key="crewhours" brand={brand} today={today} tz={tz} data={crewHours.data} pending={crewHours.isPending} error={crewHours.error} retry={() => crewHours.refetch()} />,
+    // Reviews are the business's, not a brand's: the brand switch doesn't change this card.
+    reviews: <ReviewsCard key="reviews" today={today} tz={tz} data={reviews.data} pending={reviews.isPending} error={reviews.error} retry={() => reviews.refetch()} bonus={reviewBonus(company.settings)} canLog={access.logReviews} companyId={company.id} />,
     followups: <FollowUps key="followups" brand={brand} today={today} tz={tz} sales={sales.data} pending={sales.isPending} error={sales.error} span={cardSpan(shown, "followups")} />,
     owed: <MoneyOwed key="owed" brand={brand} today={today} money={money.data} pending={money.isPending} error={money.error} span={cardSpan(shown, "owed")} />,
     attention: <Attention key="attention" money={access.money} />,
