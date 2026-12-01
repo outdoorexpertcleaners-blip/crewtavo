@@ -4,7 +4,7 @@ import { EMBED_HEIGHT, EMBED_SCRIPT, embedCode, nextEmbedCode } from "../src/fea
 
 const FORM_URL = "https://crm.greenlawn.com/book/green-lawn/free-estimate";
 
-interface Frame { contentWindow: object; src: string; style: { height: string }; top: number; getBoundingClientRect(): { top: number } }
+interface Frame { contentWindow: { postMessage(data: unknown, origin: string): void; told: Array<{ data: unknown; origin: string }> }; src: string; style: { height: string }; top: number; getBoundingClientRect(): { top: number } }
 
 /**
  * Runs the website's script against stand-in frames on a page at `search` (its ?query); returns what
@@ -14,7 +14,7 @@ function website(frameCount: number, script = EMBED_SCRIPT, search = "") {
   let listener: ((e: { source: unknown; data: unknown }) => void) | undefined;
   const scrolls: number[] = [];
   const frame = (src = `${FORM_URL}?embed=1`): Frame => ({
-    contentWindow: {},
+    contentWindow: { told: [], postMessage(data, origin) { this.told.push({ data, origin }); } },
     src,
     style: { height: `${EMBED_HEIGHT}px` },
     top: 300,
@@ -24,7 +24,7 @@ function website(frameCount: number, script = EMBED_SCRIPT, search = "") {
   const document = { querySelectorAll: (selector: string) => (selector === "iframe[data-crewtavo-form]" ? frames : []) };
   const addEventListener = (type: string, fn: typeof listener) => { if (type === "message") listener = fn; };
   const scrollBy = ({ top }: { top: number }) => scrolls.push(top);
-  const location = { search };
+  const location = { search, origin: "https://www.greenlawn.com", pathname: "/contact-us", href: `https://www.greenlawn.com/contact-us${search}` };
   new Function("addEventListener", "document", "scrollBy", "location", script)(addEventListener, document, scrollBy, location);
   return {
     frames, scrolls, location,
@@ -123,6 +123,26 @@ describe("booking form embed code", () => {
     page.post(later.contentWindow, { crewtavo: "height", height: 400 });
     expect(later.src).toBe(`${FORM_URL}?embed=1&promo=SPRING15`);
     expect(later.style.height).toBe("400px");
+  });
+
+  it("tells each form, at its own address only, which page it's on and which ad link brought the visitor", () => {
+    const { frames, post } = website(2, EMBED_SCRIPT, "?utm_source=facebook&utm_campaign=spring+wash&gclid=abc%20123&promo=SPRING15&name=Jane");
+    expect(frames[0]!.contentWindow.told).toEqual([]);
+    post(frames[0]!.contentWindow, { crewtavo: "height", height: 480 });
+    expect(frames[0]!.contentWindow.told).toEqual([{
+      data: { crewtavo: "page", page: "https://www.greenlawn.com/contact-us", utm_source: "facebook", utm_campaign: "spring wash", gclid: "abc 123" },
+      origin: "https://crm.greenlawn.com",
+    }]);
+    // Only the form that spoke; and the promo still goes on the link, without a reload for the rest.
+    expect(frames[1]!.contentWindow.told).toEqual([]);
+    expect(frames[0]!.src).toBe(`${FORM_URL}?embed=1&promo=SPRING15`);
+    post(frames[1]!.contentWindow, { crewtavo: "top" });
+    expect(frames[1]!.contentWindow.told).toEqual([]);
+    // With no ad link, just the page.
+    const plain = website(1);
+    plain.post(plain.frames[0]!.contentWindow, { crewtavo: "height", height: 300 });
+    expect(plain.frames[0]!.contentWindow.told[0]!.data).toEqual({ crewtavo: "page", page: "https://www.greenlawn.com/contact-us" });
+    expect(plain.frames[0]!.src).toBe(`${FORM_URL}?embed=1`);
   });
 
   it("brings a sent form into view, below a sticky header, only when its top is out of sight", () => {

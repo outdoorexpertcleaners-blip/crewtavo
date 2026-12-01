@@ -10,7 +10,7 @@ import { proposalSettings } from "@crewtavo/core/proposal";
 import { shownCustomFields } from "@crewtavo/core/customFields";
 import { pickTemplate, templateSettings, type TemplateSettings } from "@crewtavo/core/documents";
 import { hidesExactPrice, inRangeMode, isSiteAdjustment, notIncluded, optionsRange, priceRange, rangeSettings } from "@crewtavo/core/estimates";
-import { clientAnswers, inServiceArea, type ClientChecklist } from "@crewtavo/core/forms";
+import { cleanTracking, clientAnswers, formExtras, formLook, formRequestTitle, inServiceArea, missingExtras, trackingLines, type ClientChecklist } from "@crewtavo/core/forms";
 import { marketingOn, referralSettings, referralsReady, referrerDisclosure, referrerLine } from "@crewtavo/core/marketing";
 import { chosenTotals, countsOn, optionBaseTotal, optionTotals, scheduleRows, type OptionLine } from "@crewtavo/core/money";
 import { isPackagePicturePath, packagePictureSrc } from "@crewtavo/core/presets";
@@ -1152,7 +1152,7 @@ async function findForm(c: Parameters<typeof appUrl>[0]) {
   const form = must(
     await admin
       .from("intake_forms")
-      .select("id, name, kind, questions, service_area_zips, lead_time_days, slot_minutes, max_per_day, requires_approval, pick_time, crew_id, brand, lead_source")
+      .select("id, name, kind, questions, service_area_zips, lead_time_days, slot_minutes, max_per_day, requires_approval, pick_time, crew_id, brand, lead_source, look")
       .eq("company_id", company.id)
       .eq("slug", c.req.param("form") ?? "")
       .eq("active", true)
@@ -1183,7 +1183,8 @@ publicRoutes.get("/public/forms/:company/:form", async (c) => {
     // `texts`: the business can text, so the phone box says what giving a number agrees to.
     // A brand's form (intake_forms.brand) is that brand's: its name and phone from Settings → Proposal, when set.
     company: { name: formBrandName(company, form) ?? company.name, phone: formBrandPhone(company, form) ?? company.phone, texts: await smsReady(c.env, company.id), privacy_url: privacyUrl(company.settings as Record<string, unknown> | null) },
-    form: { name: form.name, kind: form.kind, questions: form.questions },
+    // `look`: the form's color, font and line under its name on the business's website (intake_forms.look).
+    form: { name: form.name, kind: form.kind, questions: form.questions, look: formLook((form as { look?: unknown }).look) },
     // With "Let clients pick a time" on: what the page needs to offer times (the openings themselves come from /openings).
     ...(form.pick_time && { booking: bookingView(company, form as BookingForm, (form.service_area_zips ?? []) as string[]) }),
   });
@@ -1242,6 +1243,9 @@ publicRoutes.post("/public/forms/:company/:form", async (c) => {
       promo_code: z.string().trim().max(40).optional(),
       // Where the lead came from, from the form's link (?source=Facebook): over the form's own.
       source: z.string().trim().max(60).optional(),
+      // The website page the form was on and the ad's link words (utm_source and the rest), as the
+      // embed script hands them on (features/booking/embed.ts). Tidied by core cleanTracking.
+      tracking: z.record(z.string().max(30), z.string().max(1000)).refine((t) => Object.keys(t).length <= 10, "Too much tracking.").optional(),
       turnstile_token: z.string().optional(),
       // The time picked, on a form with "Let clients pick a time" on. Without one (the web app from
       // before there were times, or a form with nothing open) it's a plain request, as it always was.
@@ -1264,6 +1268,13 @@ publicRoutes.post("/public/forms/:company/:form", async (c) => {
   if (!inServiceArea(body.address.postal_code, zips)) {
     throw new HttpError(400, `Sorry, ${company.name} doesn't serve that area yet.`);
   }
+  // The quote form's own questions ("How did you hear about us?", what to clean, home or business):
+  // a required one left unanswered is said plainly, before anything is made.
+  const missing = missingExtras(form.questions, body.answers);
+  if (missing.length) throw new HttpError(400, `Answer this to send your request: ${missing[0]}`);
+  const extras = formExtras(form.questions, body.answers);
+  // Where they came from, for the office: on the request's details.
+  const cameFrom = trackingLines(cleanTracking(body.tracking)).join("\n") || null;
   // Files only for this form's file questions.
   const fileQuestions = new Set(((form.questions ?? []) as Array<{ key: string; type: string }>).filter((q) => q.type === "files" || q.type === "photos").map((q) => q.key));
   if (body.files.some((f) => !fileQuestions.has(f.question))) throw new HttpError(400, "This form doesn't take files.");
@@ -1290,6 +1301,13 @@ publicRoutes.post("/public/forms/:company/:form", async (c) => {
       appUrl(c),
     );
     if (made.visit_id) await callOffBookedNotice(admin, made.visit_id);
+    // The request (not the customer's booking message) is named after what they want cleaned, as on
+    // the plain-request path, along with where they came from.
+    const requestTitle = formRequestTitle(form.name, extras);
+    const fix: { details?: string; title?: string } = {};
+    if (cameFrom) fix.details = cameFrom;
+    if (requestTitle !== form.name) fix.title = requestTitle;
+    if (Object.keys(fix).length) await admin.from("requests").update(fix).eq("id", made.request_id);
     booking = {
       status: made.booked ? "booked" : "asked", starts_at: made.starts_at, ends_at: made.ends_at, ...told,
       ...(made.visit_id && { calendar: bookingCalendar(company, { id: made.visit_id, title, starts_at: made.starts_at, ends_at: made.ends_at }, body.address) }),
@@ -1306,7 +1324,8 @@ publicRoutes.post("/public/forms/:company/:form", async (c) => {
         .from("requests")
         .insert({
           company_id: company.id, client_id: found.client_id, property_id: found.property_id, intake_form_id: form.id,
-          source: "web_form", title: form.name, answers: asJson({ ...typed, ...body.answers }), promo_code: promo, created_by: null, web_visit: visit,
+          // Named after what they want cleaned, when the form asks ("House washing, Roof cleaning").
+          source: "web_form", title: formRequestTitle(form.name, extras), details: cameFrom, answers: asJson({ ...typed, ...body.answers }), promo_code: promo, created_by: null, web_visit: visit,
         })
         .select("id, number")
         .single(),
@@ -1316,7 +1335,8 @@ publicRoutes.post("/public/forms/:company/:form", async (c) => {
   // client that has none yet: the link's ?source=, else the form's own.
   const formBrand = (form as { brand?: string | null }).brand;
   if (formBrand === "washing" || formBrand === "lights") await admin.from("requests").update({ brand: formBrand }).eq("id", request.id);
-  const leadSource = (body.source || (form as { lead_source?: string | null }).lead_source || "").slice(0, 60);
+  // "How did you hear about us?" says it best; then the link's ?source=, then the form's own.
+  const leadSource = (extras.heardAbout || body.source || (form as { lead_source?: string | null }).lead_source || "").slice(0, 60);
   if (leadSource) {
     // A client this form just made (public.booking_form_client says "Website form") takes the form's
     // own; a client already here only when they have none.

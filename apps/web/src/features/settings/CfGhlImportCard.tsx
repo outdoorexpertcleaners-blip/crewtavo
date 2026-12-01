@@ -22,7 +22,7 @@ const FILE_NAMES = [
   "ghl-contacts.json", "ghl-opportunities.json", "ghl-opportunities.csv",
 ];
 
-interface Count { new: number; updated: number; unchanged?: number; failed?: number; linked?: number; closed?: number }
+interface Count { new: number; updated: number; unchanged?: number; failed?: number; linked?: number; closed?: number; moved?: number }
 interface Result {
   dry_run: boolean;
   files: string[];
@@ -37,8 +37,10 @@ interface Result {
   /** GoHighLevel's won deals since June 1, 2026, per brand, to check against GoHighLevel. */
   won_since_tracking?: Record<"washing" | "lights", { deals: number; value: number }>;
   jobs: Count;
+  /** CF's jobs booked after today, on the schedule here: moved when CF moved them, called off ("closed") when CF no longer has them. */
+  upcoming_jobs?: Count;
   requests: Count;
-  left_out: { on_hold_job_rows: number; upcoming_job_rows: number; skipped_contacts: number; deals_without_a_client: number; open_deals_past_quote_sent: number; rows_without_an_id: number };
+  left_out: { on_hold_job_rows: number; skipped_contacts: number; deals_without_a_client: number; open_deals_past_quote_sent: number; rows_without_an_id: number };
   mixed_status_quotes: number;
   problems: string[];
   seconds?: number;
@@ -73,7 +75,7 @@ export function CfGhlImportCard() {
       <div className="stack-sm" style={{ gap: 2 }}>
         <strong>Bring in Customer Factor + GoHighLevel</strong>
         <span className="muted small">
-          Your customers, prospects, estimates and past jobs from Customer Factor, and the leads and deals from GoHighLevel, from the night&apos;s backup files (Business Backups on the office Mac). It&apos;s a copy to look at: bringing it in again updates it, and nothing is texted or emailed to anyone.
+          Your customers, prospects, estimates, past jobs and upcoming jobs (on the schedule, with no time set) from Customer Factor, and the leads and deals from GoHighLevel, from the night&apos;s backup files (Business Backups on the office Mac). It&apos;s a copy to look at: bringing it in again updates it, and nothing is texted or emailed to anyone.
         </span>
         <span className="muted small">
           Customer Factor and GoHighLevel stay the place to make changes. Each import puts the records it brought in back the way they are there, so an edit made here to one of them (its tags, notes, status, phone or sales stage) is undone the next night. Estimates brought in can&apos;t be sent or answered from here: copy one to a new quote to send it.
@@ -129,14 +131,17 @@ function Summary({ result }: { result: Result }) {
           {row("Quotes (estimates)", result.quotes)}
           {result.deals && row("Deals (GoHighLevel)", result.deals)}
           {row("Completed jobs", result.jobs)}
+          {result.upcoming_jobs && row("Upcoming jobs", result.upcoming_jobs)}
           {row("Leads", result.requests)}
         </tbody>
       </table>
       <span className="muted small">
-        Not brought in: {n(out.on_hold_job_rows)} on-hold job lines with no date, {n(out.upcoming_job_rows)} upcoming job lines, {n(out.skipped_contacts)} GoHighLevel test or delete-me contacts,
+        Not brought in: {n(out.on_hold_job_rows)} on-hold job lines with no date, {n(out.skipped_contacts)} GoHighLevel test or delete-me contacts,
         {" "}{n(out.deals_without_a_client)} deals of those contacts or of no contact{out.open_deals_past_quote_sent ? `, ${n(out.open_deals_past_quote_sent)} deals open in a closed stage but not marked won or lost` : ""}.
         {result.requests.closed ? ` ${n(result.requests.closed)} leads whose deal moved on were archived.` : ""}
         {result.deals?.closed ? ` ${n(result.deals.closed)} deals GoHighLevel no longer has were archived.` : ""}
+        {result.upcoming_jobs?.moved ? ` ${n(result.upcoming_jobs.moved)} upcoming jobs moved to the day Customer Factor has now.` : ""}
+        {result.upcoming_jobs?.closed ? ` ${n(result.upcoming_jobs.closed)} upcoming jobs Customer Factor no longer has were called off.` : ""}
       </span>
       {result.won_since_tracking && (
         <span className="muted small">

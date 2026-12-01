@@ -6,9 +6,13 @@ import { changed, companyArg, one, rows, tool, type ToolContext } from "./tool";
 const question = z.object({
   key: z.string().max(60).optional().describe("Keep an existing question's key when changing it; new questions get one from their label."),
   label: z.string().max(200),
-  type: z.enum(INTAKE_QUESTION_TYPES).describe("text, long_text (a paragraph), number, yes_no, choice (pick one), multi_choice (pick any), files (plans, PDFs) or photos."),
+  type: z
+    .enum(INTAKE_QUESTION_TYPES)
+    .describe(
+      "text, long_text (a paragraph), number, yes_no, choice (pick one), multi_choice (pick any), files (plans, PDFs) or photos. At most one each of: heard_about (\"How did you hear about us?\" dropdown; becomes a new client's lead source), services (tick boxes of what to clean; names the request) and client_type (Residential or Commercial). An option called Other asks them to say what.",
+    ),
   required: z.boolean().default(false),
-  options: z.array(z.string().max(100)).max(30).optional().describe("For choice and multi_choice."),
+  options: z.array(z.string().max(100)).max(30).optional().describe("For choice, multi_choice, heard_about, services and client_type."),
 });
 
 async function companySlug(ctx: ToolContext) {

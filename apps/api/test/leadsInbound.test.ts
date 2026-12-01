@@ -1,0 +1,203 @@
+/**
+ * Leads from Facebook Lead Ads through Zapier (routes/leadsInbound.ts): the lead key opens only
+ * POST /api/leads/inbound, for its own business; a lead is read loosely and handed to
+ * public.inbound_lead (acted out here; supabase/tests/lead_keys_test.sql tests the database's side:
+ * matching by phone then email, the request, once per lead id); a lead sent twice makes nothing new;
+ * and the owners' and admins' side of the key. The database is in memory (fixtures/memoryDb.ts).
+ * Every name here is made up.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
+import { sha256Hex } from "../src/lib/recovery";
+import { cfImportSkip, loadContext } from "../src/services/automations";
+import { memoryDb, type MemoryDb, type Row } from "./fixtures/memoryDb";
+
+const world = vi.hoisted(() => ({ db: null as unknown as MemoryDb, who: { sub: "viewer" } as Record<string, unknown> }));
+vi.mock("../src/lib/supabase", async () => {
+  const { memoryClient } = await import("./fixtures/memoryDb");
+  return { adminClient: () => memoryClient(() => world.db), userClient: () => memoryClient(() => world.db, () => world.who), publishableKey: () => "key" };
+});
+const { app } = await import("../src/app");
+const { adminClient } = await import("../src/lib/supabase");
+
+const env = {
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
+  SUPABASE_SECRET_KEY: "sb_secret_test",
+  ENCRYPTION_KEY: btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => i * 7))),
+  APP_URL: "https://ops.example.com",
+} as Env;
+const CO = "00000000-0000-4000-8000-0000000000c1";
+const OTHER = "00000000-0000-4000-8000-0000000000c2";
+const LEAD_KEY = "oel_leadkeyleadkeyleadkeyleadkeyleadkey1234";
+const IMPORT_KEY = "oei_importkeyimportkeyimportkeyimportkey12";
+
+/** What inbound_lead was asked, acted out: a new request, or the first one again for a lead id it has seen. */
+const asked: Row[] = [];
+function seed(role = "owner") {
+  asked.length = 0;
+  world.who = { sub: "viewer" };
+  world.db = memoryDb({
+    memberships: [{ company_id: CO, user_id: "viewer", active: true, role, role_id: null, subcontractor_id: null }],
+    companies: [{ id: CO, timezone: "America/New_York", settings: {} }, { id: OTHER, timezone: "America/New_York", settings: {} }],
+    lead_keys: [], import_keys: [], requests: [], clients: [], activity: [], notifications: [],
+  });
+  const seen = new Map<string, Row>();
+  world.db.rpc.inbound_lead = (args) => {
+    asked.push(args);
+    const first = args.p_external_id ? seen.get(`${args.p_company}:${args.p_external_id}`) : undefined;
+    if (first) return { ...first, duplicate: true, new_property: false };
+    const made = { request_id: `request-${asked.length}`, client_id: "client-1", property_id: null, number: 1000 + asked.length, duplicate: false, matched: false, new_property: false };
+    if (args.p_external_id) seen.set(`${args.p_company}:${args.p_external_id}`, made);
+    return made;
+  };
+}
+beforeEach(() => seed());
+
+async function withLeadKey(companyId = CO) {
+  world.db.tables.lead_keys!.push({ id: "lkey-1", company_id: companyId, key_hash: await sha256Hex(LEAD_KEY), hint: LEAD_KEY.slice(-4), last_used_at: null });
+}
+
+const call = (path: string, auth: string, init: { method?: string; body?: unknown; raw?: string } = {}) =>
+  app.request(path, {
+    method: init.method ?? "GET",
+    headers: { Authorization: auth, "X-Company-Id": CO, "Content-Type": "application/json" },
+    ...(init.raw !== undefined ? { body: init.raw } : init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  }, env);
+const send = (body: unknown, key = LEAD_KEY) => {
+  world.who = {};
+  return call("/api/leads/inbound", `Bearer ${key}`, { method: "POST", body });
+};
+
+const FACEBOOK = {
+  id: "fb-lead-1", "First Name": "Jane", "Last Name": "Sample", "Phone Number": "(404) 555-0123", email: "jane@example.com",
+  street_address: "10 Test Way", city: "Milton", zip_code: "30004", brand: "washing", campaign_name: "Spring wash", ad_name: "Roof video",
+  form_name: "Quote form", services: "House washing, Roof cleaning", "what_is_the_best_time_to_call?": "Evenings",
+};
+
+describe("a lead sent in with the lead key", () => {
+  it("comes in as a request in the brand's Inbound stage, from Facebook unless it says otherwise", async () => {
+    await withLeadKey();
+    const res = await send(FACEBOOK);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ request_id: "request-1", client_id: "client-1", duplicate: false, reference: 1001 });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      p_company: CO, p_name: "Jane Sample", p_email: "jane@example.com", p_phone: "(404) 555-0123", p_brand: "washing", p_lead_source: "Facebook",
+      p_external_id: "fb-lead-1", p_title: "House washing, Roof cleaning", p_address: { line1: "10 Test Way", city: "Milton", postal_code: "30004" },
+      p_answers: { "what_is_the_best_time_to_call?": "Evenings" },
+    });
+    expect(asked[0]!.p_details).toContain('Came in from Facebook: campaign "Spring wash", ad "Roof video", form "Quote form".');
+    expect(world.db.tables.lead_keys![0]!.last_used_at).toBeTruthy();
+  });
+
+  it("makes nothing new for a lead it already has, and says which request it is", async () => {
+    await withLeadKey();
+    await send(FACEBOOK);
+    const again = await send(FACEBOOK);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ request_id: "request-1", client_id: "client-1", duplicate: true, reference: 1001 });
+  });
+
+  it("says what's missing: the brand, or a way to reach them", async () => {
+    await withLeadKey();
+    const noBrand = await send({ ...FACEBOOK, brand: undefined });
+    expect(noBrand.status).toBe(400);
+    expect((await noBrand.json()).error).toContain("brand");
+    const noContact = await send({ full_name: "Nobody", brand: "lights" });
+    expect(noContact.status).toBe(400);
+    world.who = {};
+    const notJson = await call("/api/leads/inbound", `Bearer ${LEAD_KEY}`, { method: "POST", raw: "first_name=Jane" });
+    expect(notJson.status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it("is for the key's own business, whatever business the request names", async () => {
+    await withLeadKey(OTHER);
+    expect((await send(FACEBOOK)).status).toBe(201);
+    expect(asked[0]!.p_company).toBe(OTHER);
+  });
+
+  it("not with a wrong or turned-off key, another key, or a sign-in", async () => {
+    expect((await send(FACEBOOK)).status).toBe(401);
+    expect((await send(FACEBOOK, IMPORT_KEY)).status).toBe(401);
+    expect((await call("/api/leads/inbound", "Bearer signed-in-token", { method: "POST", body: FACEBOOK })).status).toBe(401);
+    expect(asked).toEqual([]);
+  });
+
+  it("the key opens nothing else", async () => {
+    await withLeadKey();
+    world.who = {};
+    for (const path of ["/api/leads/key", "/api/import/cf-ghl/key", "/api/off-site/backups"]) {
+      expect((await call(path, `Bearer ${LEAD_KEY}`)).status, path).toBe(401);
+    }
+    world.who = {};
+    expect((await call("/api/import/cf-ghl", `Bearer ${LEAD_KEY}`, { method: "POST", body: { files: {} } })).status).toBe(401);
+  });
+
+  it("is limited per business each hour", async () => {
+    await withLeadKey();
+    world.db.rpc.rate_limit_hit = (args) => !String(args.p_key).startsWith("lead-inbound:");
+    expect((await send(FACEBOOK)).status).toBe(429);
+    expect(asked).toEqual([]);
+  });
+});
+
+describe("the lead key", () => {
+  it("an owner or admin makes one, sees it once, and only its hash is kept", async () => {
+    for (const role of ["owner", "admin"]) {
+      seed(role);
+      const res = await call("/api/leads/key", "Bearer token", { method: "POST" });
+      expect(res.status).toBe(201);
+      const { key } = await res.json();
+      expect(key).toMatch(/^oel_[A-Za-z0-9_-]{40,}$/);
+      const row = world.db.tables.lead_keys![0]!;
+      expect(row.key_hash).toBe(await sha256Hex(key));
+      expect(JSON.stringify(world.db.tables.lead_keys)).not.toContain(key);
+      expect(await (await call("/api/leads/key", "Bearer token")).json()).toEqual({ key: { hint: key.slice(-4), created_at: row.created_at, last_used_at: null } });
+      // It works for the lead route.
+      expect((await send(FACEBOOK, key)).status).toBe(201);
+    }
+  });
+
+  it("turned off, it stops working", async () => {
+    await withLeadKey();
+    expect((await call("/api/leads/key", "Bearer token", { method: "DELETE" })).status).toBe(200);
+    expect(world.db.tables.lead_keys).toEqual([]);
+    expect((await send(FACEBOOK)).status).toBe(401);
+  });
+
+  it("isn't the office's or the crew's", async () => {
+    for (const role of ["office", "field_crew"]) {
+      seed(role);
+      expect((await call("/api/leads/key", "Bearer token", { method: "POST" })).status, role).toBe(403);
+      expect(world.db.tables.lead_keys).toEqual([]);
+    }
+  });
+});
+
+describe("automations and Customer Factor's jobs", () => {
+  it("skip a job brought in from CF, or its visit, whatever started the rule", () => {
+    expect(cfImportSkip({ imported: true, subject: "visit" })).toMatch(/Customer Factor/);
+    expect(cfImportSkip({ imported: true, subject: "job" })).toMatch(/Customer Factor/);
+    expect(cfImportSkip({ imported: undefined, subject: "visit" })).toBeNull();
+    expect(cfImportSkip({ imported: true, subject: "client" })).toBeNull();
+  });
+
+  it("know a deleted visit was on a CF job, so its \"cancelled\" message is skipped too", async () => {
+    world.db.tables.jobs = [
+      { id: "job-cf", company_id: CO, kind: "one_off", source_id: "cf:upjob:C944:2026-12-08" },
+      { id: "job-app", company_id: CO, kind: "one_off", source_id: null },
+    ];
+    world.db.tables.companies!.find((c) => c.id === CO)!.name = "Sample Wash Co";
+    world.db.tables.visits = [];
+    world.db.tables.properties = [];
+    const gone = (jobId: string) => ({ title: "House washing", kind: "job", client_id: null, job_id: jobId, property_id: null });
+    const admin = adminClient(env);
+    const cf = await loadContext(admin, CO, "visit", "visit-gone", gone("job-cf"));
+    expect(cf?.imported).toBe(true);
+    expect(cfImportSkip(cf!)).toMatch(/Customer Factor/);
+    const own = await loadContext(admin, CO, "visit", "visit-gone", gone("job-app"));
+    expect(own?.imported).toBeUndefined();
+  });
+});

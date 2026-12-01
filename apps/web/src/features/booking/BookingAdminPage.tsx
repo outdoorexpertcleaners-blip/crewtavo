@@ -2,7 +2,7 @@
  * Online booking: public request forms, their questions and service area, links to share or embed,
  * and for an estimate or booking form, letting clients pick a time from the schedule's openings.
  */
-import { formSlug as slugify, isPostalCode, normalizeIntakeForm } from "@crewtavo/core/forms";
+import { FORM_FONTS, FORM_HEADER_MAX, formLook, formSlug as slugify, isPostalCode, isSpecialQuestion, normalizeIntakeForm, SPECIAL_QUESTIONS, type FormLook, type SpecialQuestionType } from "@crewtavo/core/forms";
 import { privacyUrl } from "@crewtavo/core/privacyPolicy";
 import { slotLabel, type OpenSlot } from "@crewtavo/core/slots";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,9 +23,10 @@ import { useListAnimation } from "@/lib/motion";
 import { can, hasRole, useSession } from "@/lib/session";
 import { undoable } from "@/lib/undo";
 import { EmbedDialog } from "./EmbedDialog";
+import { LeadKeyCard } from "./LeadKeyCard";
 
 const KIND: Record<string, string> = { request: "Request form", assessment: "Book an estimate", booking: "Book a service" };
-type QType = "text" | "long_text" | "number" | "yes_no" | "choice" | "multi_choice" | "files" | "photos";
+type QType = "text" | "long_text" | "number" | "yes_no" | "choice" | "multi_choice" | "files" | "photos" | SpecialQuestionType;
 interface Question { key: string; label: string; type: QType | "address"; required: boolean; options?: string[] }
 interface FormRow {
   id: string; slug: string; name: string; kind: string; active: boolean; questions: Question[]; service_area_zips: string[];
@@ -33,11 +34,19 @@ interface FormRow {
   pick_time: boolean; slot_minutes: number | null; lead_time_days: number; max_per_day: number | null; crew_id: string | null; requires_approval: boolean;
   /** The brand its leads are (washing or lights), and the lead source a new client gets. */
   brand: "washing" | "lights" | null; lead_source: string | null;
+  /** Its color, font and line under its name on a website (core formLook). */
+  look: unknown;
 }
 /** How long a visit booked online can be, as the form offers them. */
 const LENGTHS: Array<[number, string]> = [[30, "30 minutes"], [45, "45 minutes"], [60, "1 hour"], [90, "1 hour 30 minutes"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"]];
 // Files and Photos: what people send go in Plans and files on the request (and on to its quote and job).
-const QTYPES: Array<[QType, string]> = [["text", "Short answer"], ["long_text", "Paragraph"], ["number", "Number"], ["yes_no", "Yes / no"], ["choice", "Pick one"], ["multi_choice", "Pick any"], ["files", "Files (plans, PDFs)"], ["photos", "Photos"]];
+// The last three each do a job (core forms.ts), so a form has one of each at most.
+const QTYPES: Array<[QType, string]> = [
+  ["text", "Short answer"], ["long_text", "Paragraph"], ["number", "Number"], ["yes_no", "Yes / no"], ["choice", "Pick one"], ["multi_choice", "Pick any"], ["files", "Files (plans, PDFs)"], ["photos", "Photos"],
+  ["services", "What to clean (names the request)"], ["client_type", "Residential or commercial"], ["heard_about", "How did you hear about us? (lead source)"],
+];
+/** A special question as it starts: its own words and list. */
+const specialQuestion = (type: SpecialQuestionType): Question => ({ ...SPECIAL_QUESTIONS[type], key: "", type, options: [...SPECIAL_QUESTIONS[type].options] });
 
 export function BookingAdminPage() {
   const session = useSession();
@@ -48,7 +57,7 @@ export function BookingAdminPage() {
   const canEdit = hasRole(session, "admin", "office") && can(session, "settings");
   const forms = useQuery({
     queryKey: ["intake-forms", company.id],
-    queryFn: async () => unwrap(await supabase().from("intake_forms").select("id, slug, name, kind, active, questions, service_area_zips, pick_time, slot_minutes, lead_time_days, max_per_day, crew_id, requires_approval, brand, lead_source").eq("company_id", company.id).order("name")) as unknown as FormRow[],
+    queryFn: async () => unwrap(await supabase().from("intake_forms").select("id, slug, name, kind, active, questions, service_area_zips, pick_time, slot_minutes, lead_time_days, max_per_day, crew_id, requires_approval, brand, lead_source, look").eq("company_id", company.id).order("name")) as unknown as FormRow[],
   });
   const counts = useQuery({
     queryKey: ["intake-forms", company.id, "counts"],
@@ -131,6 +140,8 @@ export function BookingAdminPage() {
           ))}
         </div>
       )}
+      {/* Leads from Facebook Lead Ads, through Zapier: the owners' and admins'. */}
+      {hasRole(session, "admin") && <LeadKeyCard />}
       {embedding && <EmbedDialog name={embedding.name} url={link(embedding.slug)} onClose={() => setEmbedding(null)} />}
       {editing && <FormEditor form={editing === "new" ? null : editing} taken={forms.data?.map((f) => f.slug) ?? []} onClose={() => setEditing(null)} />}
     </>
@@ -153,6 +164,12 @@ function FormEditor({ form, taken, onClose }: { form: FormRow | null; taken: str
   const [needsOk, setNeedsOk] = useState(form?.requires_approval ?? false);
   const [brand, setBrand] = useState<string>(form?.brand ?? "");
   const [leadSource, setLeadSource] = useState(form?.lead_source ?? "Website");
+  // How it looks on a website: empty keeps the app's own color and font.
+  const saved = formLook(form?.look);
+  const [accent, setAccent] = useState(saved.accent ?? "");
+  const [font, setFont] = useState<string>(saved.font ?? "");
+  const [header, setHeader] = useState(saved.header ?? "");
+  const badAccent = Boolean(accent.trim()) && !/^#[0-9a-f]{6}$/i.test(accent.trim());
   const books = kind !== "request";
   const lead = Math.min(Math.max(Math.round(Number(leadDays)) || 0, 0), 30);
   const most = mostADay.trim() ? Math.min(Math.max(Math.round(Number(mostADay)) || 1, 1), 50) : null;
@@ -176,7 +193,8 @@ function FormEditor({ form, taken, onClose }: { form: FormRow | null; taken: str
       const clean = normalizeIntakeForm({ name, slug, zips: zipList, questions }, taken.filter((s) => s !== form?.slug));
       // A request form never offers times; its other booking settings are left as they were.
       const timing = books ? { pick_time: pickTime, slot_minutes: minutes, lead_time_days: lead, max_per_day: most, crew_id: crewId || null, requires_approval: needsOk } : { pick_time: false };
-      const row = { ...clean, kind, questions: clean.questions as never, ...timing, brand: (brand || null) as FormRow["brand"], lead_source: leadSource.trim().slice(0, 60) || null };
+      const look: FormLook = formLook({ accent: accent.trim(), font, header });
+      const row = { ...clean, kind, questions: clean.questions as never, ...timing, brand: (brand || null) as FormRow["brand"], lead_source: leadSource.trim().slice(0, 60) || null, look: look as never };
       if (form) unwrap(await supabase().from("intake_forms").update(row).eq("id", form.id));
       else unwrap(await supabase().from("intake_forms").insert({ ...row, company_id: company.id }));
     },
@@ -265,13 +283,21 @@ function FormEditor({ form, taken, onClose }: { form: FormRow | null; taken: str
             <div key={i} className="card" style={{ padding: 12, boxShadow: "none", background: "var(--fill)", display: "grid", gap: 8 }}>
               <div className="row">
                 <input className="input input-sm grow" value={q.label} onChange={(e) => setQ(i, { label: e.target.value })} placeholder="Question" maxLength={200} aria-label="Question" />
-                <select className="select input-sm" style={{ width: 170 }} value={q.type} onChange={(e) => setQ(i, { type: e.target.value as QType, options: ["choice", "multi_choice"].includes(e.target.value) ? q.options ?? ["Option 1"] : undefined })} aria-label="Answer type">
-                  {QTYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                <select
+                  className="select input-sm" style={{ width: 170 }} value={q.type} aria-label="Answer type"
+                  onChange={(e) => {
+                    const type = e.target.value as QType;
+                    // A special one starts with its own words and list; a plain choice keeps what it had.
+                    if (isSpecialQuestion(type)) setQuestions(questions.map((x, j) => (j === i ? { ...specialQuestion(type), label: q.label.trim() || SPECIAL_QUESTIONS[type].label } : x)));
+                    else setQ(i, { type, options: ["choice", "multi_choice"].includes(type) ? (q.options ?? ["Option 1"]) : undefined });
+                  }}
+                >
+                  {QTYPES.map(([v, l]) => <option key={v} value={v} disabled={isSpecialQuestion(v) && v !== q.type && questions.some((x) => x.type === v)}>{l}</option>)}
                 </select>
               </div>
               <div className="row wrap">
                 <label className="checkbox small"><input type="checkbox" checked={q.required} onChange={(e) => setQ(i, { required: e.target.checked })} />Required</label>
-                {(q.type === "choice" || q.type === "multi_choice") && <input className="input input-sm grow" value={(q.options ?? []).join(", ")} onChange={(e) => setQ(i, { options: e.target.value.split(",") })} placeholder="Options, separated by commas" aria-label="Options" />}
+                {(q.type === "choice" || q.type === "multi_choice" || isSpecialQuestion(q.type)) && <input className="input input-sm grow" value={(q.options ?? []).join(", ")} onChange={(e) => setQ(i, { options: e.target.value.split(",") })} placeholder="Options, separated by commas" aria-label="Options" />}
                 <span className="grow" />
                 <Button size="sm" variant="ghost" icon="chevronUp" aria-label="Move up" disabled={i === 0} onClick={() => { const next = [...questions]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; setQuestions(next); }} />
                 <Button size="sm" variant="ghost" icon="chevronDown" aria-label="Move down" disabled={i === questions.length - 1} onClick={() => { const next = [...questions]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; setQuestions(next); }} />
@@ -279,13 +305,54 @@ function FormEditor({ form, taken, onClose }: { form: FormRow | null; taken: str
               </div>
             </div>
           ))}
-          <Button size="sm" variant="ghost" icon="plus" style={{ justifySelf: "start" }} disabled={questions.length >= 30} onClick={() => setQuestions([...questions, { key: "", label: "", type: "text", required: false }])}>Add question</Button>
+          <p className="muted small" style={{ margin: 0 }}>
+            &ldquo;What to clean&rdquo; names the request after what they tick. &ldquo;How did you hear about us?&rdquo; becomes a new client&apos;s lead source (over the one above). An option called Other shows a box to say what.
+          </p>
+          <div className="row wrap">
+            <Button size="sm" variant="ghost" icon="plus" disabled={questions.length >= 30} onClick={() => setQuestions([...questions, { key: "", label: "", type: "text", required: false }])}>Add question</Button>
+            {(["services", "client_type", "heard_about"] as const).some((t) => !questions.some((q) => q.type === t)) && (
+              <Button
+                size="sm" variant="ghost" icon="plus" disabled={questions.length >= 28}
+                onClick={() => {
+                  // What to clean and home or business first, how they heard last, as the website's quote form asks.
+                  const has = (t: SpecialQuestionType) => questions.some((q) => q.type === t);
+                  setQuestions([
+                    ...(has("services") ? [] : [specialQuestion("services")]),
+                    ...(has("client_type") ? [] : [specialQuestion("client_type")]),
+                    ...questions,
+                    ...(has("heard_about") ? [] : [specialQuestion("heard_about")]),
+                  ]);
+                }}
+              >Add the quote form questions</Button>
+            )}
+          </div>
+        </div>
+        <div className="form-section">
+          <h3>On your website</h3>
+          <p className="muted small" style={{ margin: "-8px 0 0" }}>How the form looks where it&apos;s embedded and on its own link. Leave them empty for the app&apos;s own color and font.</p>
+          <div className="form-grid">
+            <Field label="Button color" optional error={badAccent ? "A color like #005DC8" : null} hint="Your website's button color, as a # code.">
+              <span className="row" style={{ gap: 8 }}>
+                <input type="color" aria-label="Pick the button color" value={/^#[0-9a-f]{6}$/i.test(accent.trim()) ? accent.trim() : "#3b7d23"} onChange={(e) => setAccent(e.target.value.toUpperCase())} style={{ width: 44, height: 36, padding: 0, border: 0, background: "none" }} />
+                <input className="input grow" value={accent} onChange={(e) => setAccent(e.target.value)} placeholder="#005DC8" maxLength={7} />
+              </span>
+            </Field>
+            <Field label="Font" optional hint="From Google Fonts, loaded only on this form's page.">
+              <select className="select" value={font} onChange={(e) => setFont(e.target.value)}>
+                <option value="">The app's own</option>
+                {FORM_FONTS.map((f) => <option key={f} value={f}>{f}</option>)}
+              </select>
+            </Field>
+          </div>
+          <Field label="Line under the form's name" optional>
+            <input className="input" value={header} maxLength={FORM_HEADER_MAX} onChange={(e) => setHeader(e.target.value)} placeholder="We'll get back to you within 24 hours." />
+          </Field>
         </div>
         <FormError error={save.error} />
         <div className="form-actions">
           <FormChecks />
           <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={save.isPending} disabled={clash || badZips.length > 0}>{form ? "Save form" : "Create form"}</Button>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={clash || badZips.length > 0 || badAccent}>{form ? "Save form" : "Create form"}</Button>
         </div>
       </form>
     </Dialog>

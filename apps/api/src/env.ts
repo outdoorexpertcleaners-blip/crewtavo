@@ -122,6 +122,8 @@ export interface Vars {
   importKeyId?: string;
   /** The nightly backup key a request came with (routes/backupKey.ts), when it came with one. */
   backupKeyId?: string;
+  /** The lead key a request came with (routes/leadsInbound.ts), when it came with one. */
+  leadKeyId?: string;
 }
 
 /** A request to the app gets the settings and, from server.ts, the connection it came in on. */

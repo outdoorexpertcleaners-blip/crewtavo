@@ -328,10 +328,78 @@ describe("history", () => {
     expect(p.jobs.map((j) => j.source_id).sort()).toEqual(["cf:job:C424:2025-06-03", "cf:job:C424:2026-05-20", "cf:job:C425:2024-07-04"]);
   });
 
-  it("counts on-hold jobs (no date) and upcoming ones, and makes neither a visit", () => {
+  it("counts on-hold jobs (no date) and leaves them out", () => {
     const p = plan();
     expect(p.left_out.on_hold_job_rows).toBe(1);
-    expect(p.left_out.upcoming_job_rows).toBe(1);
+    expect(p.jobs.some((j) => j.source_id.includes("2069") || j.source_id.includes("1969"))).toBe(false);
+  });
+});
+
+describe("upcoming CF jobs", () => {
+  const withUpcoming = () => {
+    const f = files();
+    f["cf-customers-jobs-estimates.csv"] = csv(HISTORY, [
+      jobRow(ada, "05/22/27", "Exterior Window Cleaning", "250.00", null),
+      jobRow(ada, "05/22/27", "house washing", "400.00", null, "Front and back"),
+      jobRow(ada, "06/10/27", "Roof Cleaning", "", null),
+      jobRow(ben, "12/05/26", "Deck Cleaning", "300.00", null),
+      // Today is done work, as before.
+      jobRow(ben, "11/30/26", "Driveway Cleaning", "200.00", "1300"),
+    ]);
+    return f;
+  };
+
+  it("makes a customer's services on one day after today one upcoming job, with its lines", () => {
+    const p = plan([], withUpcoming());
+    expect(p.has_cf_jobs).toBe(true);
+    expect(p.upcoming_jobs.map((j) => j.source_id).sort()).toEqual(["cf:upjob:C424:2027-05-22", "cf:upjob:C424:2027-06-10", "cf:upjob:C425:2026-12-05"]);
+    const ada22 = p.upcoming_jobs.find((j) => j.source_id === "cf:upjob:C424:2027-05-22")!;
+    expect(ada22).toMatchObject({ client_source_id: "cf:C424", scheduled_on: "2027-05-22", brand: "washing", title: "Exterior Window Cleaning, House Washing" });
+    expect(ada22.moved_from).toBeUndefined();
+    expect(ada22.lines).toEqual([
+      { name: "Exterior Window Cleaning", description: null, quantity: 1, unit_price: 250 },
+      { name: "House Washing", description: "Front and back", quantity: 1, unit_price: 400 },
+    ]);
+    // No price: $0, and said.
+    expect(p.problems).toContain("C424: an upcoming job on 2027-06-10 has no price, so it came in at $0");
+    // Today's is done work, not upcoming.
+    expect(p.jobs.map((j) => j.source_id)).toEqual(["cf:job:C425:2026-11-30"]);
+  });
+
+  it("follows a job CF moved to another day, and leaves one that's still there", () => {
+    const p = planCfGhlImport(withUpcoming(), {
+      today: "2026-11-30", priceList: PRICES,
+      // Here already: Ada's on May 22 (still there) and on May 30 (CF moved it to June 10); Ben's on Dec 1 (moved to Dec 5).
+      upcoming: ["cf:upjob:C424:2027-05-22", "cf:upjob:C424:2027-05-30", "cf:upjob:C425:2026-12-01"],
+    });
+    const by = (id: string) => p.upcoming_jobs.find((j) => j.source_id === id)!;
+    expect(by("cf:upjob:C424:2027-05-22").moved_from).toBeUndefined();
+    expect(by("cf:upjob:C424:2027-06-10").moved_from).toBe("cf:upjob:C424:2027-05-30");
+    expect(by("cf:upjob:C425:2026-12-05").moved_from).toBe("cf:upjob:C425:2026-12-01");
+    expect(summarizeCfGhlPlan(p, new Set(["cf:upjob:C424:2027-05-22"])).upcoming_jobs).toEqual({ new: 0, updated: 1, moved: 2 });
+  });
+
+  it("lets tonight's finished job take over an upcoming one whose day passed, rather than moving it", () => {
+    const f = withUpcoming();
+    // Ben's Nov 30 job was upcoming last night; tonight it's done (today), and he has another on Dec 5.
+    const p = planCfGhlImport(f, { today: "2026-11-30", priceList: PRICES, upcoming: ["cf:upjob:C425:2026-11-30"] });
+    expect(p.upcoming_jobs.find((j) => j.source_id === "cf:upjob:C425:2026-12-05")!.moved_from).toBeUndefined();
+    expect(p.jobs.map((j) => j.source_id)).toContain("cf:job:C425:2026-11-30");
+  });
+
+  it("says when CF's jobs file didn't come, so nothing is called off", () => {
+    const f = files();
+    delete f["cf-customers-jobs-estimates.csv"];
+    expect(planCfGhlImport(f, { today: "2026-11-30" }).has_cf_jobs).toBe(false);
+  });
+
+  it("calls nothing off when CF's jobs file came but isn't one (only headers, other columns, a login page)", () => {
+    expect(planCfGhlImport(files(), { today: "2026-11-30" }).has_cf_jobs).toBe(true);
+    const header = files()["cf-customers-jobs-estimates.csv"]!.split(/\r?\n/)[0]!;
+    for (const text of [header + "\n", header.replace("Job Date", "Service Day") + "\n" + files()["cf-customers-jobs-estimates.csv"]!.split(/\r?\n/).slice(1).join("\n"), "<!DOCTYPE html><html><body>Please log in</body></html>"]) {
+      const plan = planCfGhlImport({ ...files(), "cf-customers-jobs-estimates.csv": text }, { today: "2026-11-30" });
+      expect(plan.has_cf_jobs).toBe(false);
+    }
   });
 });
 

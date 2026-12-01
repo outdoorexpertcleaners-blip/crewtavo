@@ -57,6 +57,7 @@ function seed(role = "owner") {
   world.db.rpc.import_cf_ghl = (args) => {
     imported.push({ kind: args.p_kind as string, rows: args.p_rows as Row[] });
     if (args.p_kind === "close_requests" || args.p_kind === "close_deals") return { closed: 0 };
+    if (args.p_kind === "close_upcoming") return { closed: 1 };
     return (args.p_rows as Row[]).map((r, i) => ({ source_id: r.source_id, id: `${args.p_kind}-${i}`, new: true, changed: true }));
   };
 }
@@ -162,6 +163,30 @@ describe("an import", () => {
     // No GHL deals came, so no lead is closed for want of one.
     expect(imported.some((i) => i.kind === "close_requests")).toBe(false);
     expect(imported.some((i) => i.kind === "close_deals")).toBe(false);
+  });
+
+  it("puts CF's upcoming jobs on the schedule after the done ones, follows one CF moved, and calls off the rest", async () => {
+    const HISTORY = "Id,Customer Name,Address,Job Date,Job Type,Job Details,Price,Invoice Number,Estimate Information,Status";
+    const withJobs = {
+      ...FILES,
+      "cf-customers-jobs-estimates.csv": `${HISTORY}\r\n424,Ada Example,10 Test Way,06/03/25,House Washing,,450.00,1201\r\n424,Ada Example,10 Test Way,05/22/2099,Roof Cleaning,Soft wash,600.00\r\n`,
+    };
+    // Here already: Ada's upcoming job on May 1, 2099, which CF has moved to May 22; and an old one called off.
+    world.db.tables.jobs!.push({ company_id: CO, source_id: "cf:upjob:C424:2099-05-01", status: "active" }, { company_id: CO, source_id: "cf:upjob:C424:2099-01-01", status: "archived" });
+    const dry = await (await post({ files: withJobs, dry_run: true })).json();
+    expect(dry.upcoming_jobs).toEqual({ new: 0, updated: 0, moved: 1 });
+    expect(dry.left_out).not.toHaveProperty("upcoming_job_rows");
+    expect(imported).toEqual([]);
+    const body = await (await post({ files: withJobs })).json();
+    expect(body.upcoming_jobs).toMatchObject({ new: 1, closed: 1, moved: 1 });
+    const kinds = imported.map((i) => i.kind);
+    expect(kinds.indexOf("jobs")).toBeLessThan(kinds.indexOf("upcoming_jobs"));
+    expect(kinds.indexOf("upcoming_jobs")).toBeLessThan(kinds.indexOf("close_upcoming"));
+    expect(imported.find((i) => i.kind === "upcoming_jobs")!.rows).toEqual([{
+      source_id: "cf:upjob:C424:2099-05-22", client_id: "clients-0", title: "Roof Cleaning", brand: "washing", scheduled_on: "2099-05-22", moved_from: "cf:upjob:C424:2099-05-01",
+      lines: [{ name: "Roof Cleaning", description: "Soft wash", quantity: 1, unit_price: 600 }],
+    }]);
+    expect(imported.find((i) => i.kind === "close_upcoming")!.rows).toEqual(["cf:upjob:C424:2099-05-22"]);
   });
 
   it("counts GoHighLevel's deals apart from Customer Factor's estimates, dated in the business's time zone", async () => {

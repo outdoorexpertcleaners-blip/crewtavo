@@ -22,6 +22,7 @@ import { backupKey } from "./routes/backupKey";
 import { backups } from "./routes/backups";
 import { calendar } from "./routes/calendar";
 import { cfGhlImport } from "./routes/cfGhlImport";
+import { leadsInbound } from "./routes/leadsInbound";
 import { chat } from "./routes/chat";
 import { documentPdfRoutes } from "./routes/documentPdf";
 import { drive } from "./routes/drive";
@@ -159,6 +160,7 @@ app.route("/api", storage);
 app.route("/api", backups);
 app.route("/api", backupKey);
 app.route("/api", cfGhlImport);
+app.route("/api", leadsInbound);
 app.route("/", addressWellKnown);
 app.route("/", mcp);
 // Website analytics: the script for the business's website, and its page views (routes/analytics.ts).

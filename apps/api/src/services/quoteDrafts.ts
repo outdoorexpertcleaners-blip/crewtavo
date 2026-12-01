@@ -90,9 +90,11 @@ export function requestAnswers(questions: unknown, answers: unknown): RequestAns
     const q = asked.find((x) => x.key === key);
     if (q?.type === "files" || q?.type === "photos" || q?.type === "address" || (!q && CONTACT.test(key))) continue;
     const raw = given[key];
+    // What they ticked on "What would you like cleaned?" (services) is a choice the price list matches;
+    // "How did you hear about us?" and home-or-business are not.
     const value = Array.isArray(raw) ? raw.map(String).join(", ") : typeof raw === "boolean" ? (raw ? "Yes" : "No") : raw == null ? "" : String(raw);
     if (!value.trim()) continue;
-    out.push({ label: q?.label?.trim() || key.replace(/_/g, " "), value: value.trim().slice(0, 2000), choice: q?.type === "choice" || q?.type === "multi_choice" });
+    out.push({ label: q?.label?.trim() || key.replace(/_/g, " "), value: value.trim().slice(0, 2000), choice: q?.type === "choice" || q?.type === "multi_choice" || q?.type === "services" });
   }
   return out;
 }

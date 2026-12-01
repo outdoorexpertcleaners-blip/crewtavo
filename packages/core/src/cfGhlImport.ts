@@ -40,8 +40,13 @@
  *     "P424", as GHL's own Customer Factor ID field has it. Records are never merged by email alone:
  *     many customers share one.
  *   - CF's job rows for a customer on one past day are one completed job, a line for each service,
- *     with one completed visit that day. On-hold rows (no date) and upcoming ones are counted, not
- *     made into visits.
+ *     with one completed visit that day. On-hold rows (no date) are counted, not made into visits.
+ *   - CF's job rows for a customer on one day after today are one upcoming job ("cf:upjob:<CF ID>:<day>"),
+ *     a line for each service, with one visit on the schedule that day at no set time (CF's export has
+ *     no times). Nothing is sent about them (import_cf_ghl's upcoming_jobs). When a later night's
+ *     files move a customer's upcoming job to another day, the job here moves with it (paired by
+ *     `moved_from`); when CF no longer has it, it's called off here (close_upcoming); and once its
+ *     day has passed and CF has it as done, it becomes that day's completed job ("cf:job:…").
  *   - CF's estimate lines for one person on one day are one quote: Pending → sent, Accepted → approved,
  *     Declined or Closed → lost, Open or nothing → draft. Its brand follows its lines (lights when one
  *     is a lighting job).
@@ -318,6 +323,22 @@ export interface PlanJob {
   lines: PlanLine[];
 }
 
+/** A job CF has booked after today: one visit that day, at no set time. */
+export interface PlanUpcomingJob {
+  /** "cf:upjob:<CF ID>:<day>". */
+  source_id: string;
+  client_source_id: string;
+  title: string;
+  brand: Brand;
+  scheduled_on: string;
+  /** The upcoming job here it was before CF moved it to this day ("cf:upjob:<CF ID>:<old day>"). */
+  moved_from?: string;
+  lines: PlanLine[];
+}
+
+/** What an upcoming CF job's source ID starts with. Once its day passes and CF has it done, it's "cf:job:…". */
+export const CF_UPCOMING_JOB_PREFIX = "cf:upjob:";
+
 export interface PlanRequest {
   source_id: string;
   client_source_id: string;
@@ -332,13 +353,21 @@ export interface CfGhlPlan {
   clients: PlanClient[];
   quotes: PlanQuote[];
   jobs: PlanJob[];
+  /** CF's jobs booked after today. */
+  upcoming_jobs: PlanUpcomingJob[];
+  /**
+   * Whether CF's jobs file came and reads as one (its job columns, and at least one dated job), so an
+   * upcoming job CF no longer has can be called off. A file that's empty, has other columns, or is
+   * something else saved under its name doesn't count: nothing is called off that night.
+   */
+  has_cf_jobs: boolean;
   requests: PlanRequest[];
   /** Whether GHL's deals came, so a request whose deal is no longer open, or a deal's quote GHL no longer has, can be closed. */
   has_deals: boolean;
   /** What isn't brought in, counted. */
   left_out: {
+    /** CF's on-hold job rows (12/31/69, no day): the owner decides about these at the switch-over. */
     on_hold_job_rows: number;
-    upcoming_job_rows: number;
     skipped_contacts: number;
     /** GHL deals whose person isn't brought in (a test or delete-me contact, or none at all). */
     deals_without_a_client: number;
@@ -358,6 +387,8 @@ export interface CfGhlOptions {
   priceList?: readonly string[];
   /** Today where the business is (YYYY-MM-DD): jobs after it are upcoming. */
   today: string;
+  /** The source IDs of the upcoming CF jobs already here and still on (status active), to follow one CF moved. */
+  upcoming?: readonly string[];
   /** The business's time zone, for the day a GHL deal or lead was made (America/New_York when not given). */
   timeZone?: string;
 }
@@ -400,7 +431,7 @@ function personCells(headers: readonly string[], row: readonly string[]): Record
 /** Builds the plan from the night's files. Pure: the same files and clients give the same plan. */
 export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhlPlan {
   const problems: string[] = [];
-  const leftOut = { on_hold_job_rows: 0, upcoming_job_rows: 0, skipped_contacts: 0, deals_without_a_client: 0, open_deals_past_quote_sent: 0, rows_without_an_id: 0 };
+  const leftOut = { on_hold_job_rows: 0, skipped_contacts: 0, deals_without_a_client: 0, open_deals_past_quote_sent: 0, rows_without_an_id: 0 };
   const tz = options.timeZone || BUSINESS_TIME_ZONE;
   const priceList = new Map((options.priceList ?? []).map((n) => [tidy(n).toLowerCase(), tidy(n)]));
 
@@ -408,6 +439,7 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
   const people = new Map<string, CfPerson>();
   const estimateLines: Array<{ cfId: string; date: string; jobType: string; price: number; status: CfQuoteStatus; cfStatus: string }> = [];
   const jobRows: Array<{ cfId: string; date: string; jobType: string; details: string; price: number; invoice: string }> = [];
+  const upcomingRows: Array<{ cfId: string; date: string; jobType: string; details: string; price: number }> = [];
 
   const addPerson = (kind: "C" | "P", archived: boolean, cells: Record<string, string>, replace: boolean) => {
     const cfId = `${kind}${cells.id}`;
@@ -416,6 +448,12 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     if (!had || (replace && !(had.archived === false && archived))) people.set(cfId, { cfId, kind, archived, row: cells });
     return cfId;
   };
+
+  // CF's jobs file read as one: it has the job columns and at least one dated job row. Only then can
+  // an upcoming job missing from it be taken as gone from CF (an empty export, renamed columns or a
+  // login page saved in its place must not call off every booked job).
+  let jobsFileDatedRows = 0;
+  let jobsFileHasColumns = false;
 
   // Whose jobs and estimates came from which file: a person in two files (live and archived) has them once.
   const historyFrom = new Map<string, CfGhlFileName>();
@@ -432,6 +470,8 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     const jobDetails = c.index("Job Details");
     const price = c.index("Price");
     const invoice = c.index("Invoice Number");
+    const isJobsFile = name === "cf-customers-jobs-estimates.csv";
+    if (isJobsFile) jobsFileHasColumns = jobDate >= 0 && jobType >= 0;
     for (const row of rows) {
       const cells = personCells(headers, row);
       if (!/^\d+$/.test(cells.id ?? "")) {
@@ -475,11 +515,13 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
         leftOut.on_hold_job_rows++;
         continue;
       }
+      if (isJobsFile) jobsFileDatedRows++;
+      const amount = cfMoney(c.cell(row, price));
       if (date > options.today) {
-        leftOut.upcoming_job_rows++;
+        if (amount === null) problems.push(`${cfId}: an upcoming job on ${date} has no price, so it came in at $0`);
+        upcomingRows.push({ cfId, date, jobType: priceListName(type || "Job", priceList), details: (row[jobDetails] ?? "").trim(), price: amount ?? 0 });
         continue;
       }
-      const amount = cfMoney(c.cell(row, price));
       if (amount === null) problems.push(`${cfId}: a job on ${date} has no price, so it came in at $0`);
       jobRows.push({
         cfId, date, jobType: priceListName(type || "Job", priceList), details: (row[jobDetails] ?? "").trim(), price: amount ?? 0, invoice: c.cell(row, invoice),
@@ -697,6 +739,19 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     };
   });
 
+  // ---- Upcoming jobs -------------------------------------------------------------------------
+  // A customer's services on one day after today are one job, as past ones are.
+  const upcomingGroups = new Map<string, typeof upcomingRows>();
+  for (const r of upcomingRows) {
+    const key = `${CF_UPCOMING_JOB_PREFIX}${r.cfId}:${r.date}`;
+    upcomingGroups.set(key, [...(upcomingGroups.get(key) ?? []), r]);
+  }
+  const upcomingJobs: PlanUpcomingJob[] = [...upcomingGroups].map(([key, rows]) => {
+    const lines = rows.map((r) => ({ name: r.jobType.slice(0, 200), description: r.details ? r.details.slice(0, 1000) : null, quantity: 1, unit_price: r.price }));
+    return { source_id: key, client_source_id: `cf:${rows[0]!.cfId}`, title: titleFor(lines), brand: proposalBrand(lines), scheduled_on: rows[0]!.date, lines };
+  });
+  pairMovedJobs(upcomingJobs, options.upcoming ?? [], new Set(jobs.map((j) => j.source_id)));
+
   // ---- GHL deals -----------------------------------------------------------------------------
   // The day GHL made a deal or lead, where the business is (createdAt is UTC: 2 am UTC is still the day before in Georgia).
   const dealDay = (at: string | null | undefined): string | null => {
@@ -776,6 +831,8 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     clients: [...clients.values()],
     quotes,
     jobs,
+    upcoming_jobs: upcomingJobs,
+    has_cf_jobs: jobsFileHasColumns && jobsFileDatedRows > 0,
     requests,
     // Without the contacts no deal has a person, so none would be "still open": closing leads then would close them all.
     has_deals: Boolean(files["ghl-opportunities.json"]) && deals.length > 0 && contacts.length > 0,
@@ -783,6 +840,34 @@ export function planCfGhlImport(files: CfGhlFiles, options: CfGhlOptions): CfGhl
     mixed_status_quotes: mixedStatuses,
     problems,
   };
+}
+
+/**
+ * A customer's upcoming job that CF moved to another day: tonight it has a day it didn't have, and
+ * a day the app has is gone (and isn't tonight's finished job either, which takes that one over).
+ * For each customer, the days that went and the days that came are paired in date order, and each
+ * new one is marked `moved_from` the old, so the job here moves rather than being called off and
+ * made again. Any left over are new, or called off.
+ */
+function pairMovedJobs(upcoming: PlanUpcomingJob[], existing: readonly string[], doneTonight: ReadonlySet<string>) {
+  const tonight = new Set(upcoming.map((j) => j.source_id));
+  const cfIdOf = (sourceId: string) => sourceId.slice(CF_UPCOMING_JOB_PREFIX.length).split(":")[0] ?? "";
+  const gone = new Map<string, string[]>();
+  for (const id of existing) {
+    if (!id.startsWith(CF_UPCOMING_JOB_PREFIX) || tonight.has(id)) continue;
+    // Its day passed and CF has it done: tonight's completed job takes it over.
+    if (doneTonight.has(`cf:job:${id.slice(CF_UPCOMING_JOB_PREFIX.length)}`)) continue;
+    const cfId = cfIdOf(id);
+    gone.set(cfId, [...(gone.get(cfId) ?? []), id]);
+  }
+  const known = new Set(existing);
+  const fresh = upcoming.filter((j) => !known.has(j.source_id)).sort((a, b) => (a.scheduled_on < b.scheduled_on ? -1 : a.scheduled_on > b.scheduled_on ? 1 : 0));
+  for (const job of fresh) {
+    const old = gone.get(cfIdOf(job.source_id));
+    if (!old?.length) continue;
+    old.sort();
+    job.moved_from = old.shift()!;
+  }
 }
 
 /** A quote's or job's title from its lines: "House Washing, Driveway Cleaning". */
@@ -862,6 +947,8 @@ export interface CfGhlSummary {
    */
   won_since_tracking: Record<Brand, { deals: number; value: number }>;
   jobs: { new: number; updated: number };
+  /** CF's jobs booked after today: new here, already here, and moved to another day by CF. */
+  upcoming_jobs: { new: number; updated: number; moved: number };
   requests: { new: number; updated: number };
   left_out: CfGhlPlan["left_out"];
   mixed_status_quotes: number;
@@ -885,6 +972,11 @@ export function summarizeCfGhlPlan(plan: CfGhlPlan, known: ReadonlySet<string> =
     deals: split(deals),
     won_since_tracking: wonSinceTracking(deals),
     jobs: split(plan.jobs),
+    upcoming_jobs: {
+      new: plan.upcoming_jobs.filter((j) => !known.has(j.source_id) && !j.moved_from).length,
+      updated: plan.upcoming_jobs.filter((j) => known.has(j.source_id)).length,
+      moved: plan.upcoming_jobs.filter((j) => !known.has(j.source_id) && j.moved_from).length,
+    },
     requests: split(plan.requests),
     left_out: plan.left_out,
     mixed_status_quotes: plan.mixed_status_quotes,

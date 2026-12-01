@@ -127,7 +127,7 @@ describe("a booking form that lets clients pick a time", () => {
       timezone: NY, timezone_label: "Eastern Time (New York)", minutes: 60, window_min: 0, needs_ok: false, needs_postal_code: false, first: "2026-11-03", last: "2027-01-01",
     });
     database({ form: { pick_time: false } });
-    expect(await (await get(FORM)).json()).toEqual({ company: { name: "Acme Roofing", phone: "540-555-0100", texts: false, privacy_url: null }, form: { name: "Free roof inspection", kind: "assessment", questions: [] } });
+    expect(await (await get(FORM)).json()).toEqual({ company: { name: "Acme Roofing", phone: "540-555-0100", texts: false, privacy_url: null }, form: { name: "Free roof inspection", kind: "assessment", questions: [], look: { accent: null, font: null, header: null } } });
     // A business that can text says so, so the phone box says what giving a number agrees to.
     expect((await (await get(FORM, connectedFrom("203.0.113.9", texting))).json()).company).toEqual({ name: "Acme Roofing", phone: "540-555-0100", texts: true, privacy_url: null });
     database({ form: { requires_approval: true, service_area_zips: ["24141"] } });
@@ -417,5 +417,56 @@ describe("the office books a time a client asked for", () => {
     await expect(bookAskedTime(office(), env, "request-2", false, null)).rejects.toThrow(/didn't ask for a time/);
     requestDb();
     await expect(bookAskedTime({ ...office(), role: "field_crew" as never }, env, "request-2", false, null)).rejects.toThrow(/can't schedule assessments/);
+  });
+});
+
+describe("the website quote form", () => {
+  // The washing form's own questions (core forms.ts): what to clean, home or business, how they heard.
+  const questions = [
+    { key: "what_would_you_like_cleaned", label: "What would you like cleaned?", type: "services", required: true, options: ["House washing", "Roof cleaning", "Other"] },
+    { key: "residential_or_commercial", label: "Is this a home or a business?", type: "client_type", required: true, options: ["Residential", "Commercial"] },
+    { key: "how_did_you_hear_about_us", label: "How did you hear about us?", type: "heard_about", required: true, options: ["Google", "Yard sign", "Other"] },
+  ];
+  const look = { accent: "#005dc8", font: "Jost", header: "We'll get back to you within 24 hours.", script: "dropped" };
+  const answers = { what_would_you_like_cleaned: ["Roof cleaning", "Other: boat dock"], residential_or_commercial: "Commercial", how_did_you_hear_about_us: "Yard sign" };
+
+  it("tells the page its color, font and line under its name, and nothing else of the look", async () => {
+    database({ form: { pick_time: false, questions, look } });
+    expect((await (await get(FORM)).json()).form.look).toEqual({ accent: "#005DC8", font: "Jost", header: "We'll get back to you within 24 hours." });
+  });
+
+  it("names the request after what they want cleaned, says where they came from, and takes the answer as the lead source", async () => {
+    const db = database({ form: { pick_time: false, questions, lead_source: "Website" } });
+    const res = await post(FORM, {
+      ...lead, answers, source: "Facebook",
+      tracking: { page: "https://www.example-wash.test/contact-us?email=bob@example.com", utm_source: "facebook", utm_campaign: "spring", gclid: "g-1", junk: "x" },
+    });
+    expect(res.status).toBe(201);
+    const made = db.calls.find((c) => c.method === "POST" && c.path === "requests")!.body;
+    expect(made).toMatchObject({
+      title: "Commercial: Roof cleaning, Other: boat dock",
+      details: "Sent from this page: https://www.example-wash.test/contact-us\nAd or campaign link: source facebook, campaign spring\nCame from a Google Ads click (gclid g-1)",
+      answers,
+    });
+    // "How did you hear about us?" over the link's ?source= and the form's own.
+    const sources = db.calls.filter((c) => c.method === "PATCH" && c.path === "clients").map((c) => c.body.lead_source);
+    expect(sources).toEqual(["Yard sign"]);
+  });
+
+  it("names the request after what they want cleaned on a form that books a time too, but not the customer's booking message", async () => {
+    const db = database({ form: { questions } });
+    const res = await post(FORM, { ...lead, answers, starts_at: at("2026-11-03", "09:00") });
+    expect(res.status).toBe(201);
+    const renamed = db.calls.filter((c) => c.method === "PATCH" && c.path === "requests" && c.body.title);
+    expect(renamed.map((c) => c.body.title)).toEqual(["Commercial: Roof cleaning, Other: boat dock"]);
+    expect(plain(db.emails()[0]!.text)).toContain("Free roof inspection");
+  });
+
+  it("asks for a required one left out, before anything is made", async () => {
+    const db = database({ form: { pick_time: false, questions } });
+    const res = await post(FORM, { ...lead, answers: { what_would_you_like_cleaned: ["Roof cleaning"], residential_or_commercial: "Residential" } });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("Answer this to send your request: How did you hear about us?");
+    expect(db.made()).toEqual([]);
   });
 });

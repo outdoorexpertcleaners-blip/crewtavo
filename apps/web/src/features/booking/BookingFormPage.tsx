@@ -1,8 +1,9 @@
 /** Public booking / request form: /book/:company/:form (?embed=1 inside an iframe; see embed.ts). No account needed. */
+import { formFontStack, formFontUrl, isOtherOption, otherAnswer, TRACKING_KEYS, type FormLook } from "@crewtavo/core/forms";
 import { textDisclosure } from "@crewtavo/core/marketing";
 import { slotLabel, slotTime, type OpenSlot } from "@crewtavo/core/slots";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { Field, FormChecks, FormError } from "@/components/ui/Field";
@@ -12,7 +13,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { publicFetch, useTurnstile } from "@/lib/publicApi";
 import { formatPhoneTyping } from "@/lib/validate";
 import { fileSize, isAbort, PLAN_MAX_BYTES, TooLargeError, uploadToLink } from "../plans/plans";
-import { postToHost } from "./embed";
+import { postToHost, type EmbedPage } from "./embed";
 
 /** The most files a request can bring (the API's limit too). */
 const MAX_FILES = 10;
@@ -40,14 +41,15 @@ const visitLength = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : 
 interface Question {
   key: string;
   label: string;
-  type: "address" | "text" | "long_text" | "number" | "yes_no" | "choice" | "multi_choice" | "photos" | "files";
+  type: "address" | "text" | "long_text" | "number" | "yes_no" | "choice" | "multi_choice" | "photos" | "files" | "heard_about" | "services" | "client_type";
   required: boolean;
   options?: string[];
 }
 interface FormView {
   /** `texts`: the business can text, so the phone box says what giving a number agrees to. */
   company: { name: string; phone: string | null; texts?: boolean; privacy_url?: string | null };
-  form: { name: string; kind: string; questions: Question[] };
+  /** `look`: the form's color, font and line under its name, for the business's website (core formLook). */
+  form: { name: string; kind: string; questions: Question[]; look?: FormLook };
   booking?: Booking;
 }
 
@@ -60,6 +62,11 @@ export function BookingFormPage() {
   const view = useQuery({ queryKey: ["booking", company, form], retry: false, queryFn: () => publicFetch<FormView>(path) });
   const [contact, setContact] = useState({ name: "", email: "", phone: "", line1: "", city: "", postal_code: "" });
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  // What they typed in the box under an "Other" choice, by question.
+  const [others, setOthers] = useState<Record<string, string>>({});
+  const tracking = useCameFrom(embedded, params);
+  const look = view.data?.form.look;
+  useFormFont(look?.font ?? null);
   // Files picked for "Files" and "Photos" questions; they go up after the request is in.
   const [files, setFiles] = useState<Record<string, File[]>>({});
   const [sending, setSending] = useState<{ done: number; total: number; progress: number } | null>(null);
@@ -82,8 +89,13 @@ export function BookingFormPage() {
   }, [view.data]);
   const turnstile = useTurnstile(Boolean(view.data));
   const questions = (view.data?.form.questions ?? []).filter((q) => q.type !== "address");
+  // Residential or commercial starts on the first choice (Residential), as the form shows it.
+  useEffect(() => {
+    const kind = questions.find((q) => q.type === "client_type");
+    if (kind?.options?.[0] && answers[kind.key] === undefined) setAnswers((a) => ({ ...a, [kind.key]: kind.options![0] }));
+  }, [view.data]);
   const unanswered = questions.filter(
-    (q) => q.required && (isFileQuestion(q) ? !files[q.key]?.length : q.type === "multi_choice" ? !(answers[q.key] as string[] | undefined)?.length : !String(answers[q.key] ?? "").trim()),
+    (q) => q.required && (isFileQuestion(q) ? !files[q.key]?.length : q.type === "multi_choice" || q.type === "services" ? !(answers[q.key] as string[] | undefined)?.length : !String(answers[q.key] ?? "").trim()),
   );
   const noContact = !contact.email.trim() && !contact.phone.trim();
   // The time picked, on a form that offers times. With nothing open online it's sent as a plain request.
@@ -105,12 +117,14 @@ export function BookingFormPage() {
         email: contact.email.trim() || undefined,
         phone: contact.phone.trim() || undefined,
         address: { line1: contact.line1.trim(), city: contact.city.trim() || undefined, postal_code: contact.postal_code.trim() || undefined },
-        // Which files came with each question, by name.
-        answers: { ...answers, ...Object.fromEntries(Object.entries(files).filter(([, list]) => list.length).map(([key, list]) => [key, list.map((f) => f.name)])) },
+        // Which files came with each question, by name; an "Other" choice as "Other: what they typed".
+        answers: { ...withOthers(questions, answers, others), ...Object.fromEntries(Object.entries(files).filter(([, list]) => list.length).map(([key, list]) => [key, list.map((f) => f.name)])) },
         files: picked.map(({ question, file }) => ({ question, name: file.name, size: file.size, type: file.type || undefined })),
         promo_code: promo.offer ? promo.code : undefined,
         // Where the lead came from, when the link says (?source=Facebook).
         source: params.get("source")?.slice(0, 60) || undefined,
+        // The website page the form is on and the ad link that brought them (embed.ts), when known.
+        tracking: Object.keys(tracking).length ? tracking : undefined,
         turnstile_token: turnstile.token || undefined,
         starts_at: (booking && time?.starts_at) || undefined,
       });
@@ -152,7 +166,7 @@ export function BookingFormPage() {
 
   return (
     // Embedded, just enough room around the card for its shadow; index.html clears the page's own background.
-    <div ref={page} className="public-page" style={embedded ? { padding: "1px 1px 4px", background: "transparent", minHeight: 0 } : undefined}>
+    <div ref={page} className="public-page" style={{ ...(embedded ? { padding: "1px 1px 4px", background: "transparent", minHeight: 0 } : {}), ...lookStyle(look) }}>
       <div className="public-wrap" style={{ maxWidth: 640 }}>
         {view.isPending && <div className="card card-pad stack-sm"><Skeleton width="40%" height={12} /><Skeleton width="65%" height={26} /><Skeleton height={300} radius={8} /></div>}
         {view.error && (
@@ -200,6 +214,7 @@ export function BookingFormPage() {
             <div>
               {!embedded && <div className="muted strong">{view.data.company.name}</div>}
               <h1 style={{ fontSize: 24, fontWeight: 800, letterSpacing: "var(--tracking-display)" }}>{view.data.form.name}</h1>
+              {look?.header && <p className="muted" style={{ margin: "4px 0 0" }}>{look.header}</p>}
             </div>
             <div className="form-grid">
               <Field label="Your name" requiredMessage={NAME_NEEDED} error={touched && contact.name.trim().length < 2 ? NAME_NEEDED : null}><input className="input" value={contact.name} onChange={set("name")} required minLength={2} maxLength={120} autoComplete="name" /></Field>
@@ -215,7 +230,10 @@ export function BookingFormPage() {
               isFileQuestion(q) ? (
                 <FileQuestion key={q.key} q={q} files={files[q.key] ?? []} room={MAX_FILES - fileCount} invalid={touched && unanswered.includes(q)} disabled={submit.isPending} onChange={(list) => setFiles((all) => ({ ...all, [q.key]: list }))} />
               ) : (
-                <QuestionField key={q.key} q={q} value={answers[q.key]} invalid={touched && unanswered.includes(q)} onChange={(v) => setAnswers({ ...answers, [q.key]: v })} />
+                <QuestionField
+                  key={q.key} q={q} value={answers[q.key]} invalid={touched && unanswered.includes(q)} onChange={(v) => setAnswers({ ...answers, [q.key]: v })}
+                  other={others[q.key] ?? ""} onOther={(text) => setOthers({ ...others, [q.key]: text })}
+                />
               )
             ))}
             {booking && (
@@ -440,10 +458,60 @@ export function FileQuestion({ q, files, room, invalid, disabled, onChange }: { 
   );
 }
 
-export function QuestionField({ q, value, invalid, onChange }: { q: Question; value: unknown; invalid: boolean; onChange: (v: unknown) => void }) {
+export function QuestionField({ q, value, invalid, onChange, other = "", onOther }: { q: Question; value: unknown; invalid: boolean; onChange: (v: unknown) => void; other?: string; onOther?: (text: string) => void }) {
   const label = <>{q.label}{!q.required && <span className="optional"> (optional)</span>}</>;
   const error = invalid ? "Answer this one to send your request." : null;
+  // The short box under an "Other" choice: what it is, in their words.
+  const otherBox = (picked: boolean) =>
+    picked && onOther ? <input className="input" value={other} maxLength={100} onChange={(e) => onOther(e.target.value)} placeholder="Tell us what" aria-label={`${q.label}: other`} /> : null;
   switch (q.type) {
+    case "heard_about": {
+      // A dropdown: one answer, which becomes a new client's lead source.
+      const picked = typeof value === "string" ? value : "";
+      return (
+        <Field label={label} error={error}>
+          <select className="select" value={picked} onChange={(e) => onChange(e.target.value)} aria-invalid={invalid}>
+            <option value="">Pick one</option>
+            {(q.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+          {otherBox(isOtherOption(picked))}
+        </Field>
+      );
+    }
+    case "services": {
+      // Tick boxes: everything they'd like done.
+      const list = Array.isArray(value) ? (value as string[]) : [];
+      return (
+        <fieldset className="field" data-invalid={invalid || undefined} style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend style={{ marginBottom: 6 }}>{label}</legend>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 8 }}>
+            {(q.options ?? []).map((o) => (
+              <label key={o} className="checkbox">
+                <input type="checkbox" checked={list.includes(o)} onChange={(e) => onChange(e.target.checked ? [...list, o] : list.filter((x) => x !== o))} />{o}
+              </label>
+            ))}
+          </div>
+          {otherBox(list.some(isOtherOption))}
+          {error && <span className="field-error" role="alert">{error}</span>}
+        </fieldset>
+      );
+    }
+    case "client_type": {
+      // Residential or commercial: one, the first picked to start with.
+      return (
+        <fieldset className="field" data-invalid={invalid || undefined} style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend style={{ marginBottom: 6 }}>{label}</legend>
+          <div className="row wrap" style={{ gap: 16 }}>
+            {(q.options ?? []).map((o) => (
+              <label key={o} className="checkbox">
+                <input type="radio" name={q.key} checked={value === o} onChange={() => onChange(o)} />{o}
+              </label>
+            ))}
+          </div>
+          {error && <span className="field-error" role="alert">{error}</span>}
+        </fieldset>
+      );
+    }
     case "long_text":
       return <Field label={label} error={error}><textarea className="textarea" value={String(value ?? "")} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-invalid={invalid} /></Field>;
     case "number":
@@ -473,4 +541,65 @@ export function QuestionField({ q, value, invalid, onChange }: { q: Question; va
     default:
       return <Field label={label} error={error}><input className="input" value={String(value ?? "")} maxLength={500} onChange={(e) => onChange(e.target.value)} aria-invalid={invalid} /></Field>;
   }
+}
+
+/** The answers as they're sent: an "Other" choice as "Other: what they typed" (core otherAnswer). */
+function withOthers(questions: readonly Question[], answers: Record<string, unknown>, others: Record<string, string>): Record<string, unknown> {
+  const out = { ...answers };
+  for (const q of questions) {
+    const value = out[q.key];
+    if (q.type === "heard_about" && typeof value === "string" && isOtherOption(value)) out[q.key] = otherAnswer(others[q.key] ?? "");
+    if (q.type === "services" && Array.isArray(value)) out[q.key] = (value as string[]).map((v) => (isOtherOption(v) ? otherAnswer(others[q.key] ?? "") : v));
+  }
+  return out;
+}
+
+/**
+ * Where the visitor came from, for the request: in a frame on the business's website, what the
+ * website's script tells the form (embed.ts: the page and the ad link's words, the first time only,
+ * and only from the page around it); opened on its own, the ad link's words in its own address.
+ */
+function useCameFrom(embedded: boolean, params: URLSearchParams): Record<string, string> {
+  const [own] = useState(() => Object.fromEntries(TRACKING_KEYS.flatMap((k) => (params.get(k) ? [[k, params.get(k)!.slice(0, 200)]] : []))));
+  const [told, setTold] = useState<Record<string, string> | null>(null);
+  useEffect(() => {
+    if (!embedded) return;
+    const hear = (e: MessageEvent) => {
+      if (e.source !== window.parent || !e.data || (e.data as EmbedPage).crewtavo !== "page") return;
+      const { crewtavo: _, ...rest } = e.data as EmbedPage;
+      const clean = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === "string" && v).map(([k, v]) => [k, (v as string).slice(0, 500)]));
+      setTold((had) => had ?? clean);
+    };
+    addEventListener("message", hear);
+    return () => removeEventListener("message", hear);
+  }, [embedded]);
+  return { ...own, ...(told ?? {}) };
+}
+
+/** The form's font from Google Fonts, on this page only, while it's shown. */
+function useFormFont(font: FormLook["font"]) {
+  useEffect(() => {
+    if (!font) return;
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = formFontUrl(font);
+    document.head.appendChild(link);
+    return () => link.remove();
+  }, [font]);
+}
+
+/** The form's own color and font (intake_forms.look): the app's green and buttons take its color. */
+function lookStyle(look: FormLook | undefined): CSSProperties {
+  if (!look) return {};
+  const style: Record<string, string> = {};
+  if (look.accent) {
+    const darker = `color-mix(in srgb, ${look.accent} 82%, black)`;
+    Object.assign(style, {
+      "--green": look.accent, "--green-dark": darker, "--green-solid": look.accent, "--green-solid-hover": darker,
+      "--green-tint": `color-mix(in srgb, ${look.accent} 14%, transparent)`, "--solid": look.accent, "--solid-hover": darker,
+      "--ring": `0 0 0 3px color-mix(in srgb, ${look.accent} 28%, transparent)`,
+    });
+  }
+  if (look.font) style.fontFamily = formFontStack(look.font);
+  return style as CSSProperties;
 }

@@ -1,0 +1,166 @@
+/**
+ * Leads sent in by another app (apps/api/src/routes/leadsInbound.ts): a Facebook Lead Ads form,
+ * through Zapier, posts each new lead to /api/leads/inbound with the business's lead key. Zapier
+ * sends whatever its fields were mapped to, so the names are read loosely here, the way website
+ * forms' fields are (websiteForms.ts): "First Name", "first_name" and "firstName" are all the first
+ * name. Any other field comes along as an answer under its own name, so a question added to the
+ * Facebook form shows on the request without changing anything here.
+ */
+import type { Brand } from "./pipeline";
+import { emailKey } from "./email";
+
+/** A field's name as names are compared: lower-case, letters and digits only. */
+const spelling = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+type Role =
+  | "first" | "last" | "full" | "phone" | "email" | "street" | "city" | "state" | "zip" | "brand" | "source"
+  | "campaign" | "adset" | "ad" | "form" | "message" | "services" | "external_id";
+
+const SPELLINGS: Record<Role, string[]> = {
+  first: ["firstname", "fname", "first", "givenname"],
+  last: ["lastname", "lname", "last", "surname", "familyname"],
+  full: ["fullname", "name", "yourname", "contactname"],
+  phone: ["phone", "phonenumber", "mobile", "mobilephone", "cell", "cellphone", "tel", "telephone"],
+  email: ["email", "emailaddress", "youremail"],
+  street: ["street", "streetaddress", "address", "address1", "addressline1", "propertyaddress", "serviceaddress"],
+  city: ["city", "town"],
+  state: ["state", "province", "region"],
+  zip: ["zip", "zipcode", "postalcode", "postcode", "postal"],
+  brand: ["brand"],
+  source: ["source", "leadsource"],
+  campaign: ["campaign", "campaignname"],
+  adset: ["adset", "adsetname"],
+  ad: ["ad", "adname"],
+  form: ["form", "formname", "leadform", "leadformname"],
+  message: ["message", "notes", "note", "comments", "comment", "details", "description"],
+  services: ["services", "service", "whatwouldyoulikecleaned", "servicesneeded"],
+  external_id: ["externalid", "leadid", "leadgenid", "facebookleadid", "fbleadid", "id"],
+};
+const ROLE_OF = new Map<string, Role>(Object.entries(SPELLINGS).flatMap(([role, names]) => names.map((n) => [n, role as Role])));
+
+/** The most extra answers kept, and how long each may be. */
+const MAX_ANSWERS = 30;
+const MAX_VALUE = 1000;
+
+export interface InboundLead {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: { line1?: string; city?: string; region?: string; postal_code?: string };
+  brand: Brand;
+  /** The new client's lead source: "Facebook" unless the Zap says otherwise. */
+  source: string;
+  campaign: string | null;
+  adset: string | null;
+  ad: string | null;
+  form: string | null;
+  message: string | null;
+  services: string[];
+  /** The other app's own id for the lead (Facebook's lead id): the same one twice makes nothing new. */
+  externalId: string | null;
+  /** Every other field, by its name as sent. */
+  answers: Record<string, string>;
+}
+
+const text = (value: unknown, max = MAX_VALUE): string | null => {
+  const raw = Array.isArray(value) ? value.map((v) => (typeof v === "string" || typeof v === "number" ? String(v) : "")).filter(Boolean).join(", ") : typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+  const tidy = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return tidy ? tidy.slice(0, max) : null;
+};
+
+/** washing or lights, from the words a Zap might send ("Washing", "pressure washing", "Christmas Lights"). */
+export function leadBrand(value: unknown): Brand | null {
+  const word = (text(value) ?? "").toLowerCase();
+  if (!word) return null;
+  if (/light|christmas|xmas|holiday/.test(word)) return "lights";
+  if (/wash|clean|pressure|soft/.test(word)) return "washing";
+  return null;
+}
+
+/** A Facebook form's field name as a label: "what_is_your_budget?" is "What is your budget?". */
+export const leadFieldLabel = (name: string) => {
+  const words = name.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
+};
+
+/** The lead, read from what the other app sent; what's wrong with it in words otherwise. */
+export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } | { ok: false; error: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the lead as a JSON object of fields." };
+  const entries = Object.entries(body as Record<string, unknown>);
+  if (entries.length > 100) return { ok: false, error: "That's too many fields for one lead." };
+  const found: Partial<Record<Role, unknown>> = {};
+  const answers: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    const role = ROLE_OF.get(spelling(key));
+    if (role) {
+      if (found[role] === undefined || found[role] === null || found[role] === "") found[role] = value;
+      continue;
+    }
+    const v = text(value);
+    if (v && Object.keys(answers).length < MAX_ANSWERS && key.length <= 100) answers[key] = v;
+  }
+  const brand = leadBrand(found.brand);
+  if (!brand) return { ok: false, error: 'Say which brand the lead is for: "brand": "washing" or "lights".' };
+  const first = text(found.first, 60);
+  const last = text(found.last, 60);
+  const name = (text(found.full, 120) ?? [first, last].filter(Boolean).join(" ")).slice(0, 120);
+  const emailRaw = text(found.email, 254);
+  const email = emailKey(emailRaw);
+  const phoneRaw = text(found.phone, 30);
+  const phone = phoneRaw && phoneRaw.replace(/\D/g, "").length >= 7 ? phoneRaw : null;
+  if (!email && !phone) return { ok: false, error: "The lead needs a phone number or an email address." };
+  const services = Array.isArray(found.services)
+    ? found.services.map((s) => text(s, 100)).filter((s): s is string => Boolean(s))
+    : (text(found.services) ?? "").split(/\s*[,;\n]\s*/).map((s) => s.trim().slice(0, 100)).filter(Boolean);
+  const address = {
+    ...(text(found.street, 200) && { line1: text(found.street, 200)! }),
+    ...(text(found.city, 100) && { city: text(found.city, 100)! }),
+    ...(text(found.state, 50) && { region: text(found.state, 50)! }),
+    ...(text(found.zip, 12) && { postal_code: text(found.zip, 12)! }),
+  };
+  return {
+    ok: true,
+    lead: {
+      name: name || email || phone || "Lead",
+      email,
+      phone,
+      address,
+      brand,
+      source: text(found.source, 60) ?? "Facebook",
+      campaign: text(found.campaign, 200),
+      adset: text(found.adset, 200),
+      ad: text(found.ad, 200),
+      form: text(found.form, 200),
+      message: text(found.message, 4000),
+      services: [...new Set(services)].slice(0, 20),
+      externalId: text(found.external_id, 90),
+      answers,
+    },
+  };
+}
+
+/** The request's title: what they want done, else "Facebook lead" (the source's). */
+export function inboundLeadTitle(lead: Pick<InboundLead, "services" | "source">): string {
+  const title = lead.services.length ? lead.services.join(", ") : `${lead.source} lead`;
+  return title.length > 200 ? `${title.slice(0, 197)}...` : title;
+}
+
+/**
+ * The request's details, as the office reads them: what they said, then which ad and form it came from.
+ * Facebook's other questions aren't repeated here: they're the request's answers, which the request
+ * page already lists one by one.
+ */
+export function inboundLeadDetails(lead: InboundLead): string {
+  const lines: string[] = [];
+  if (lead.services.length) lines.push(`Services: ${lead.services.join(", ")}`);
+  if (lead.message) lines.push(lead.message);
+  const from = [
+    lead.campaign && `campaign "${lead.campaign}"`,
+    lead.adset && `ad set "${lead.adset}"`,
+    lead.ad && `ad "${lead.ad}"`,
+    lead.form && `form "${lead.form}"`,
+  ].filter(Boolean);
+  lines.push(`Came in from ${lead.source}${from.length ? `: ${from.join(", ")}` : ""}.`);
+  if (lead.externalId) lines.push(`${lead.source} lead ID: ${lead.externalId}`);
+  return lines.join("\n").slice(0, 8000);
+}

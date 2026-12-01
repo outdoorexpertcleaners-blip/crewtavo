@@ -4,11 +4,14 @@
  * it changes (and asks to be brought into view once it's sent), and the script resizes the frame it
  * came from. Site builders that strip scripts still show the form, at a fixed height that scrolls.
  * The script also hands the page's ?promo= to the form (BookingFormPage reads it), so a link like
- * greenlawn.com/quote?promo=SPRING15 fills in the code.
+ * greenlawn.com/quote?promo=SPRING15 fills in the code, and tells the form which page it's on and
+ * which ad link brought the visitor (EmbedPage), for the request.
  */
 
 /** What the form posts to the page around it. */
 export type EmbedMessage = { crewtavo: "height"; height: number } | { crewtavo: "top" };
+/** What the page around the form answers: where the visitor is, and the ad's link words. */
+export interface EmbedPage { crewtavo: "page"; page?: string; utm_source?: string; utm_medium?: string; utm_campaign?: string; gclid?: string; fbclid?: string }
 
 /** The frame's height until the form says otherwise, or for good where scripts don't run. */
 export const EMBED_HEIGHT = 900;
@@ -23,11 +26,26 @@ export const EMBED_HEIGHT = 900;
  * on a form's first height message, so a form that appears after moving between pages of a site
  * (Next.js loads the script once) gets it too, with one reload at most. Site builders that put the
  * code in a frame of its own (Wix, GoDaddy, Google Sites) give it that frame's link, not the page's.
+ *
+ * Where the visitor came from goes to the form as a message instead, so the form never reloads for
+ * it: each time a form says its height, the script answers that form (and only it, at its own
+ * address) with the page it's on, without the ?query, and the ad's link words from the page's
+ * address (utm_source, utm_medium, utm_campaign, gclid, fbclid). The form keeps the first answer and
+ * sends it with the request (BookingFormPage, core cleanTracking), so the office sees which page or
+ * ad brought it in.
  */
 export const EMBED_SCRIPT = `(function () {
   function promo(f) {
     var m = /[?&]promo=([^&#]*)/.exec(location.search);
     if (m && m[1] && !/[?&]promo=/.test(f.src)) f.src += (f.src.indexOf("?") < 0 ? "?" : "&") + "promo=" + m[1];
+  }
+  function cameFrom() {
+    var out = { crewtavo: "page", page: location.origin + location.pathname };
+    ["utm_source", "utm_medium", "utm_campaign", "gclid", "fbclid"].forEach(function (k) {
+      var m = new RegExp("[?&]" + k + "=([^&#]*)").exec(location.search);
+      if (m && m[1]) try { out[k] = decodeURIComponent(m[1].split("+").join(" ")); } catch (x) { out[k] = m[1]; }
+    });
+    return out;
   }
   document.querySelectorAll("iframe[data-crewtavo-form]").forEach(promo);
   addEventListener("message", function (e) {
@@ -36,6 +54,7 @@ export const EMBED_SCRIPT = `(function () {
       if (e.data.crewtavo === "height" && e.data.height > 0) {
         f.style.height = Math.ceil(e.data.height) + "px";
         promo(f);
+        if (f.contentWindow.postMessage) f.contentWindow.postMessage(cameFrom(), new URL(f.src, location.href).origin);
       }
       if (e.data.crewtavo === "top") {
         var top = f.getBoundingClientRect().top - 100;

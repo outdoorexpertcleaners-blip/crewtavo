@@ -9,7 +9,10 @@
  *                                          counted apart: "quotes" from CF's estimates, "deals"
  *                                          from GHL's deals, and "won_since_tracking" adds up GHL's
  *                                          won deals since June 1, 2026 per brand, to check the
- *                                          sales board against GHL.
+ *                                          sales board against GHL. "upcoming_jobs" are CF's
+ *                                          jobs booked after today, on the schedule here
+ *                                          (new, kept up to date, moved, and "closed": called
+ *                                          off because CF no longer has them).
  *   GET    /api/import/cf-ghl/key          whether the business has a nightly import key, its last
  *                                          4 characters and when it was last used
  *   POST   /api/import/cf-ghl/key          a new key (any old one stops working), shown this once
@@ -20,7 +23,7 @@
  * for its own business. Only its SHA-256 hash is kept. Managing the key is the owner's.
  */
 import { ADMINS } from "@crewtavo/core";
-import { cfGhlFileName, missingCfGhlFiles, planCfGhlImport, summarizeCfGhlPlan, type CfGhlExistingClient, type CfGhlFiles, type CfGhlPlan } from "@crewtavo/core/cfGhlImport";
+import { CF_UPCOMING_JOB_PREFIX, cfGhlFileName, missingCfGhlFiles, planCfGhlImport, summarizeCfGhlPlan, type CfGhlExistingClient, type CfGhlFiles, type CfGhlPlan } from "@crewtavo/core/cfGhlImport";
 import { isDealQuote } from "@crewtavo/core/salesDates";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
@@ -138,7 +141,7 @@ async function planFor(env: Env, companyId: string, files: CfGhlFiles) {
     everyRow((a, b) => admin.from("services").select("name").eq("company_id", companyId).order("id").range(a, b)),
     everyRow((a, b) => admin.from("quotes").select("source_id").eq("company_id", companyId).like("source_id", "cf:%").order("id").range(a, b)),
     everyRow((a, b) => admin.from("quotes").select("source_id").eq("company_id", companyId).like("source_id", "ghl:%").order("id").range(a, b)),
-    everyRow((a, b) => admin.from("jobs").select("source_id").eq("company_id", companyId).like("source_id", "cf:%").order("id").range(a, b)),
+    everyRow((a, b) => admin.from("jobs").select("source_id, status").eq("company_id", companyId).like("source_id", "cf:%").order("id").range(a, b)),
     everyRow((a, b) => admin.from("requests").select("source_id").eq("company_id", companyId).like("source_id", "ghl:%").order("id").range(a, b)),
     companyToday(env, companyId),
   ]);
@@ -147,6 +150,8 @@ async function planFor(env: Env, companyId: string, files: CfGhlFiles) {
     timeZone: zone.timeZone,
     existing: existing as unknown as CfGhlExistingClient[],
     priceList: services.map((s) => s.name),
+    // The upcoming CF jobs still on here, so one CF moved to another day moves here too.
+    upcoming: jobs.filter((j) => j.status === "active" && j.source_id?.startsWith(CF_UPCOMING_JOB_PREFIX)).map((j) => j.source_id!),
   });
   const known = new Set([...quotes, ...deals, ...jobs, ...requests].map((r) => r.source_id).filter((s): s is string => Boolean(s)));
   return { plan, known };
@@ -161,7 +166,7 @@ interface Tally { new: number; updated: number; unchanged: number; failed: numbe
 async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
   const admin = adminClient(env);
   const problems: string[] = [];
-  const run = async (kind: "clients" | "quotes" | "jobs" | "requests", rows: Array<Record<string, unknown>>) => {
+  const run = async (kind: "clients" | "quotes" | "jobs" | "upcoming_jobs" | "requests", rows: Array<Record<string, unknown>>) => {
     const tally: Tally = { new: 0, updated: 0, unchanged: 0, failed: 0 };
     const ids = new Map<string, string>();
     for (let i = 0; i < rows.length; i += BATCH) {
@@ -189,7 +194,17 @@ async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
     });
   const quotes = await run("quotes", withClient(plan.quotes.filter((q) => !isDealQuote(q.source_id))));
   const deals = await run("quotes", withClient(plan.quotes.filter((q) => isDealQuote(q.source_id))));
+  // Done work first: a job whose day passed takes over its upcoming one (import_cf_ghl's jobs).
   const jobs = await run("jobs", withClient(plan.jobs));
+  const upcoming = await run("upcoming_jobs", withClient(plan.upcoming_jobs));
+  // An upcoming job CF no longer has is called off here. Only with CF's jobs file in hand: without
+  // it, every upcoming job would look gone.
+  let upcomingClosed = 0;
+  if (plan.has_cf_jobs) {
+    const { data, error } = await admin.rpc("import_cf_ghl", { p_company: companyId, p_kind: "close_upcoming", p_rows: plan.upcoming_jobs.map((j) => j.source_id) });
+    if (error) throw dbError(error);
+    upcomingClosed = Number((data as { closed?: number } | null)?.closed ?? 0);
+  }
   const requests = await run("requests", withClient(plan.requests));
   let closed = 0;
   if (plan.has_deals) {
@@ -206,7 +221,10 @@ async function applyPlan(env: Env, companyId: string, plan: CfGhlPlan) {
     if (error) throw dbError(error);
     dealsClosed = Number((data as { closed?: number } | null)?.closed ?? 0);
   }
-  return { clients: clients.tally, quotes: quotes.tally, deals: { ...deals.tally, closed: dealsClosed }, jobs: jobs.tally, requests: { ...requests.tally, closed }, problems };
+  return {
+    clients: clients.tally, quotes: quotes.tally, deals: { ...deals.tally, closed: dealsClosed }, jobs: jobs.tally,
+    upcoming_jobs: { ...upcoming.tally, closed: upcomingClosed }, requests: { ...requests.tally, closed }, problems,
+  };
 }
 
 cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
@@ -226,7 +244,7 @@ cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
   const summary = summarizeCfGhlPlan(plan, known);
   const base = { files: Object.keys(files), missing, ignored, left_out: summary.left_out, mixed_status_quotes: summary.mixed_status_quotes, won_since_tracking: summary.won_since_tracking };
   if (dryRun) {
-    return c.json({ dry_run: true, ...base, clients: summary.clients, quotes: summary.quotes, deals: summary.deals, jobs: summary.jobs, requests: summary.requests, problems: summary.problems });
+    return c.json({ dry_run: true, ...base, clients: summary.clients, quotes: summary.quotes, deals: summary.deals, jobs: summary.jobs, upcoming_jobs: summary.upcoming_jobs, requests: summary.requests, problems: summary.problems });
   }
   const applied = await applyPlan(c.env, companyId, plan);
   const keyId = c.var.importKeyId;
@@ -234,7 +252,7 @@ cfGhlImport.post("/import/cf-ghl", importer, async (c) => {
   return c.json({
     dry_run: false, ...base,
     clients: { ...applied.clients, linked: summary.clients.linked },
-    quotes: applied.quotes, deals: applied.deals, jobs: applied.jobs, requests: applied.requests,
+    quotes: applied.quotes, deals: applied.deals, jobs: applied.jobs, upcoming_jobs: { ...applied.upcoming_jobs, moved: summary.upcoming_jobs.moved }, requests: applied.requests,
     problems: [...summary.problems, ...applied.problems],
     seconds: Math.round((Date.now() - started) / 100) / 10,
   });

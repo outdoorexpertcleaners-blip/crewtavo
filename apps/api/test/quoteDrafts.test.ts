@@ -66,6 +66,19 @@ describe("what a draft goes by", () => {
     ]);
   });
 
+  it("counts what was ticked on \"What would you like cleaned?\" as a choice, not how they heard or home-or-business", () => {
+    const quoteForm = [
+      { key: "clean", label: "What would you like cleaned?", type: "services", options: ["Weekly mowing", "Leaf cleanup"] },
+      { key: "heard", label: "How did you hear about us?", type: "heard_about", options: ["Google", "Other"] },
+      { key: "kind", label: "Is this a home or a business?", type: "client_type", options: ["Residential", "Commercial"] },
+    ];
+    expect(requestAnswers(quoteForm, { clean: ["Weekly mowing"], heard: "Google", kind: "Residential" })).toEqual([
+      { label: "What would you like cleaned?", value: "Weekly mowing", choice: true },
+      { label: "How did you hear about us?", value: "Google", choice: false },
+      { label: "Is this a home or a business?", value: "Residential", choice: false },
+    ]);
+  });
+
   it("matches price list names to what the client picked, by whole words", () => {
     expect(matchPriceList(["Weekly mowing, Aeration"], items).map((i) => i.name)).toEqual(["Mowing"]);
     expect(matchPriceList(["Leaf cleanup"], items).map((i) => i.name)).toEqual(["Leaf cleanup"]);

@@ -65,6 +65,7 @@
     "./markdown": "./src/markdown.ts",
     "./clientImport": "./src/clientImport.ts",
     "./cfGhlImport": "./src/cfGhlImport.ts",
+    "./leads": "./src/leads.ts",
     "./customFields": "./src/customFields.ts",
     "./jobberExport": "./src/jobberExport.ts",
     "./jobberImport": "./src/jobberImport.ts",

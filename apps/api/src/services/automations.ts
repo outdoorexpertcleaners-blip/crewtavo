@@ -135,6 +135,21 @@ export interface RunContext {
   delayed?: boolean;
   /** The rule emails the client as well as texting them. */
   emailsToo?: boolean;
+  /**
+   * A job brought in from Customer Factor, or a visit of one (its source_id "cf:…"): CF's to tell
+   * the customer about while it's in use, so no rule acts on it here (cfImportSkip).
+   */
+  imported?: boolean;
+}
+
+/**
+ * Why a rule doesn't act on a job or visit brought in from Customer Factor ("cf:upjob:…" booked
+ * there, "cf:job:…" done there): CF still sends its own reminders and notices, and the import is
+ * history and CF's schedule, never news. Null for everything else. Whatever started the rule (a
+ * reminder, "On my way", a visit moved in the app), nothing goes.
+ */
+export function cfImportSkip(ctx: Pick<RunContext, "imported" | "subject">): string | null {
+  return ctx.imported && (ctx.subject === "job" || ctx.subject === "visit") ? "Brought in from Customer Factor, which tells its customers itself" : null;
 }
 
 const SUBJECTS: SubjectKind[] = ["client", "request", "quote", "job", "visit", "invoice"];
@@ -259,6 +274,8 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
   let propertyId: string | null = null;
   let visit: RunContext["visit"];
   let asked: RunContext["asked"];
+  // A job brought in from Customer Factor, or a visit of one.
+  let imported = false;
 
   switch (subject) {
     case "client": {
@@ -316,7 +333,7 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
     case "job": {
       const { data } = await admin
         .from("jobs")
-        .select("number, title, status, kind, autopay, financials:job_financials(contract_total), client_id, property_id, property:properties(line1, city, region), lines:job_line_items(name)")
+        .select("number, title, status, kind, autopay, source_id, financials:job_financials(contract_total), client_id, property_id, property:properties(line1, city, region), lines:job_line_items(name)")
         .eq("company_id", companyId)
         .eq("id", subjectId)
         .maybeSingle();
@@ -324,6 +341,7 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
       clientId = data.client_id;
       propertyId = data.property_id;
       jobId = subjectId;
+      imported = Boolean(data.source_id?.startsWith("cf:"));
       facts = {
         status: data.status, kind: data.kind, job_kind: data.kind, amount: Number(data.financials?.contract_total ?? 0), line_items: (data.lines as Array<{ name: string }>).map((l) => l.name),
         autopay: autopaySettings(co.settings).enabled && data.autopay === true ? "yes" : "no",
@@ -336,7 +354,7 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
     case "visit": {
       const { data } = await admin
         .from("visits")
-        .select("title, kind, status, scheduled_on, starts_at, eta_at, job_id, property_id, property:properties(line1, city, region, client_id), job:jobs(client_id, kind), request:requests(client_id)")
+        .select("title, kind, status, scheduled_on, starts_at, eta_at, job_id, property_id, property:properties(line1, city, region, client_id), job:jobs(client_id, kind, source_id), request:requests(client_id)")
         .eq("company_id", companyId)
         .eq("id", subjectId)
         .maybeSingle();
@@ -345,8 +363,10 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
         // Deleted: what its event kept, at the property and on the job it was, if they're still there.
         const [place, job] = await Promise.all([
           gone.property_id ? admin.from("properties").select("line1, city, region").eq("company_id", companyId).eq("id", gone.property_id).maybeSingle() : null,
-          gone.job_id ? admin.from("jobs").select("id, kind").eq("company_id", companyId).eq("id", gone.job_id).maybeSingle() : null,
+          gone.job_id ? admin.from("jobs").select("id, kind, source_id").eq("company_id", companyId).eq("id", gone.job_id).maybeSingle() : null,
         ]);
+        // A deleted visit of a job brought in from Customer Factor is still CF's to tell the customer about.
+        imported = Boolean((job?.data as { source_id?: string | null } | null | undefined)?.source_id?.startsWith("cf:"));
         clientId = gone.client_id;
         propertyId = place?.data ? gone.property_id : null;
         jobId = job?.data?.id ?? null;
@@ -357,7 +377,8 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
         visit = { status: "cancelled", scheduled_on: null, starts_at: null, gone: true };
         break;
       }
-      const rel = data as unknown as { job: { client_id: string; kind: string } | null; request: { client_id: string } | null; property: (Property & { client_id: string }) | null };
+      const rel = data as unknown as { job: { client_id: string; kind: string; source_id?: string | null } | null; request: { client_id: string } | null; property: (Property & { client_id: string }) | null };
+      imported = Boolean(rel.job?.source_id?.startsWith("cf:"));
       clientId = rel.job?.client_id ?? rel.request?.client_id ?? rel.property?.client_id ?? null;
       propertyId = data.property_id;
       jobId = data.job_id;
@@ -438,6 +459,7 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
     propertyId,
     ...(visit && { visit }),
     ...(asked?.asked_starts_at && { asked }),
+    ...(imported && { imported }),
   };
 }
 
@@ -972,6 +994,8 @@ export async function executeRun(env: Env, admin: Db, run: RunRow, baseUrl: stri
       if (gone) loaded = await buildContext(env, admin, run.company_id, run.subject_type, run.subject_id, baseUrl, gone);
     }
     if (!loaded) return finish(admin, run, "skipped", [], "The record was deleted.");
+    const fromCf = cfImportSkip(loaded);
+    if (fromCf) return finish(admin, run, "skipped", [], fromCf);
     const campaign = campaignRuleOf(rule) ?? undefined;
     let ctx: RunContext = await withAutopayLink(
       env,

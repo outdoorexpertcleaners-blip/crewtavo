@@ -1206,14 +1206,14 @@ isOneToOne: false
                   ]
                 },"intake_forms": {
                   Row: {
-                    "active": boolean,"brand": string | null,"company_id": string,"created_at": string,"crew_id": string | null,"id": string,"kind": string,"lead_time_days": number,"lead_source": string | null,"max_per_day": number | null,"name": string,"pick_time": boolean,"questions": NonNullable<Json>,"requires_approval": boolean,"service_area_zips": (string)[],"service_ids": (string)[],"slot_minutes": number | null,"slug": string,"updated_at": string
+                    "active": boolean,"brand": string | null,"company_id": string,"created_at": string,"crew_id": string | null,"id": string,"kind": string,"lead_time_days": number,"lead_source": string | null,"look": NonNullable<Json>,"max_per_day": number | null,"name": string,"pick_time": boolean,"questions": NonNullable<Json>,"requires_approval": boolean,"service_area_zips": (string)[],"service_ids": (string)[],"slot_minutes": number | null,"slug": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "active"?: boolean,"brand"?: string | null,"company_id": string,"created_at"?: string,"crew_id"?: string | null,"id"?: string,"kind"?: string,"lead_time_days"?: number,"lead_source"?: string | null,"max_per_day"?: number | null,"name": string,"pick_time"?: boolean,"questions"?: NonNullable<Json>,"requires_approval"?: boolean,"service_area_zips"?: (string)[],"service_ids"?: (string)[],"slot_minutes"?: number | null,"slug": string,"updated_at"?: string
+                    "active"?: boolean,"brand"?: string | null,"company_id": string,"created_at"?: string,"crew_id"?: string | null,"id"?: string,"kind"?: string,"lead_time_days"?: number,"lead_source"?: string | null,"look"?: NonNullable<Json>,"max_per_day"?: number | null,"name": string,"pick_time"?: boolean,"questions"?: NonNullable<Json>,"requires_approval"?: boolean,"service_area_zips"?: (string)[],"service_ids"?: (string)[],"slot_minutes"?: number | null,"slug": string,"updated_at"?: string
                   }
                   Update: {
-                    "active"?: boolean,"brand"?: string | null,"company_id"?: string,"created_at"?: string,"crew_id"?: string | null,"id"?: string,"kind"?: string,"lead_time_days"?: number,"lead_source"?: string | null,"max_per_day"?: number | null,"name"?: string,"pick_time"?: boolean,"questions"?: NonNullable<Json>,"requires_approval"?: boolean,"service_area_zips"?: (string)[],"service_ids"?: (string)[],"slot_minutes"?: number | null,"slug"?: string,"updated_at"?: string
+                    "active"?: boolean,"brand"?: string | null,"company_id"?: string,"created_at"?: string,"crew_id"?: string | null,"id"?: string,"kind"?: string,"lead_time_days"?: number,"lead_source"?: string | null,"look"?: NonNullable<Json>,"max_per_day"?: number | null,"name"?: string,"pick_time"?: boolean,"questions"?: NonNullable<Json>,"requires_approval"?: boolean,"service_area_zips"?: (string)[],"service_ids"?: (string)[],"slot_minutes"?: number | null,"slug"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -1264,6 +1264,26 @@ isOneToOne: false
                   Relationships: [
                     {
       foreignKeyName: "import_keys_company_id_fkey"
+      columns: ["company_id"]
+isOneToOne: true
+      referencedRelation: "companies"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"lead_keys": {
+                  Row: {
+                    "company_id": string,"created_at": string,"created_by": string | null,"hint": string,"id": string,"key_hash": string,"last_used_at": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "company_id": string,"created_at"?: string,"created_by"?: string | null,"hint": string,"id"?: string,"key_hash": string,"last_used_at"?: string | null
+                  }
+                  Update: {
+                    "company_id"?: string,"created_at"?: string,"created_by"?: string | null,"hint"?: string,"id"?: string,"key_hash"?: string,"last_used_at"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "lead_keys_company_id_fkey"
       columns: ["company_id"]
 isOneToOne: true
       referencedRelation: "companies"
@@ -5025,6 +5045,9 @@ isOneToOne: false
                            },
 "import_jobber":
 { Args: { "p_company": string,"p_kind": string,"p_rows": Json }; Returns: Json
+                           },
+"inbound_lead":
+{ Args: { "p_address"?: Json,"p_answers"?: Json,"p_brand"?: string,"p_company": string,"p_details"?: string,"p_email"?: string,"p_external_id"?: string,"p_lead_source"?: string,"p_name": string,"p_phone"?: string,"p_title"?: string }; Returns: Json
                            },
 "inactive_client_count":
 { Args: { "p_company": string,"p_days": number }; Returns: number

@@ -100,6 +100,7 @@ export function EmbedDialog({ name, url, onClose }: { name: string; url: string;
           <pre className={styles.code}>{code}</pre>
           <Button variant="primary" icon="copy" style={{ justifySelf: "start" }} onClick={() => copyText(code, "Embed code copied")}>Copy code</Button>
           <span className="muted small">Paste it where the form should go. The form grows and shrinks to fit, and what people send comes in under Requests, the same as from the link.</span>
+          <span className="muted small">Each request also says which page of your website it was sent from, and the ad that brought them when the page&apos;s link has one (utm_source, utm_campaign, gclid for Google Ads, fbclid for Facebook). Already have the form on your site? Paste this code over the old one so that works.</span>
         </div>
         <Field label="Your website is on">
           <select className="select" value={builder.id} onChange={(e) => setBuilderId(e.target.value)}>

@@ -11,9 +11,42 @@
 export const INTAKE_FORM_KINDS = ["request", "assessment", "booking"] as const;
 export type IntakeFormKind = (typeof INTAKE_FORM_KINDS)[number];
 
-/** Name, email, phone and address are always asked, so they aren't questions of their own. */
-export const INTAKE_QUESTION_TYPES = ["text", "long_text", "number", "yes_no", "choice", "multi_choice", "files", "photos"] as const;
+/**
+ * Name, email, phone and address are always asked, so they aren't questions of their own.
+ *
+ * Three types do a job besides being answered (one of each per form, see SPECIAL_QUESTION_TYPES):
+ *   heard_about   "How did you hear about us?": a dropdown; the answer becomes a new client's lead source.
+ *   services      "What would you like cleaned?": tick boxes; what's ticked names the request.
+ *   client_type   Residential or commercial, Residential picked to start with.
+ * An option called "Other" in the first two shows a short box to say what, and the answer is saved
+ * as "Other: what they typed".
+ */
+export const INTAKE_QUESTION_TYPES = ["text", "long_text", "number", "yes_no", "choice", "multi_choice", "files", "photos", "heard_about", "services", "client_type"] as const;
 export type IntakeQuestionType = (typeof INTAKE_QUESTION_TYPES)[number];
+
+/** The question types a form has at most one of, because each one does a job of its own. */
+export const SPECIAL_QUESTION_TYPES = ["heard_about", "services", "client_type"] as const;
+export type SpecialQuestionType = (typeof SPECIAL_QUESTION_TYPES)[number];
+export const isSpecialQuestion = (type: string): type is SpecialQuestionType => (SPECIAL_QUESTION_TYPES as readonly string[]).includes(type);
+
+/** The "How did you hear about us?" list a new question starts with. */
+export const HEARD_ABOUT_OPTIONS = ["Google", "Facebook", "Referral from a friend", "Yard sign", "Truck", "Repeat customer", "Nextdoor", "Other"] as const;
+/** The "What would you like cleaned?" list a new question starts with (the washing business's services). */
+export const SERVICE_OPTIONS = ["House washing", "Roof cleaning", "Driveway & sidewalks", "Patio / pool deck", "Windows", "Gutters", "Fence / deck", "Other"] as const;
+/** Residential or commercial: the first is picked to start with. */
+export const CLIENT_TYPE_OPTIONS = ["Residential", "Commercial"] as const;
+
+/** Each special question as a new one starts: its words and its list. */
+export const SPECIAL_QUESTIONS: Readonly<Record<SpecialQuestionType, { key: string; label: string; required: boolean; options: readonly string[] }>> = {
+  services: { key: "what_would_you_like_cleaned", label: "What would you like cleaned?", required: true, options: SERVICE_OPTIONS },
+  client_type: { key: "residential_or_commercial", label: "Is this a home or a business?", required: true, options: CLIENT_TYPE_OPTIONS },
+  heard_about: { key: "how_did_you_hear_about_us", label: "How did you hear about us?", required: true, options: HEARD_ABOUT_OPTIONS },
+};
+
+/** Whether an option is the "Other" one that asks them to say what. */
+export const isOtherOption = (option: string) => option.trim().toLowerCase() === "other";
+/** An "Other" answer as it's saved: "Other: a blog post". Just "Other" when they left the box empty. */
+export const otherAnswer = (typed: string) => (typed.trim() ? `Other: ${typed.trim().replace(/\s+/g, " ").slice(0, 100)}` : "Other");
 
 export interface IntakeQuestion {
   key: string;
@@ -26,7 +59,7 @@ export interface IntakeQuestion {
 /** A form's link: /book/<company>/<this>. */
 export const formSlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "form";
 
-const hasOptions = (type: string) => type === "choice" || type === "multi_choice";
+const hasOptions = (type: string) => type === "choice" || type === "multi_choice" || isSpecialQuestion(type);
 
 /** A ZIP or postal code, from any country: letters, digits, spaces and dashes, up to 10 ("24141", "M5V 2T6", "SW1A 1AA"). */
 export const isPostalCode = (s: string) => /^[A-Za-z0-9][A-Za-z0-9 -]{0,9}$/.test(s.trim());
@@ -61,6 +94,10 @@ export function normalizeIntakeForm(
   if (questions.some((q) => !(INTAKE_QUESTION_TYPES as readonly string[]).includes(q.type))) throw new Error(`Question types are: ${INTAKE_QUESTION_TYPES.join(", ")}.`);
   if (questions.some((q) => !q.label.trim())) throw new Error("Every question needs a label.");
   if (questions.some((q) => hasOptions(q.type) && !q.options?.some((o) => o.trim()))) throw new Error("Choice questions need options.");
+  for (const type of SPECIAL_QUESTION_TYPES) {
+    if (questions.filter((q) => q.type === type).length > 1) throw new Error(`A form can ask "${SPECIAL_QUESTIONS[type].label}" only once.`);
+  }
+  if (questions.some((q) => q.type === "client_type" && q.options!.filter((o) => o.trim()).length < 2)) throw new Error("The residential or commercial question needs two choices.");
   const keys = new Set<string>();
   const clean = questions.map((q) => {
     let key = q.key || formSlug(q.label).replace(/-/g, "_");
@@ -76,6 +113,156 @@ export function normalizeIntakeForm(
   });
   return { name, slug, service_area_zips: [...new Set(zips)], questions: clean };
 }
+
+// ---------------------------------------------------------------------------------------------
+// What a sent booking form's special questions and its website say (routes/public.ts)
+// ---------------------------------------------------------------------------------------------
+
+export interface FormExtras {
+  /** "How did you hear about us?": a new client's lead source ("Google", "Other: a blog post"). */
+  heardAbout: string | null;
+  /** What they ticked under "What would you like cleaned?", in the form's order. */
+  services: string[];
+  /** Residential or Commercial (or the form's own words for them). */
+  clientType: string | null;
+}
+
+/** An answer to a list question, if it's one of the list (or "Other: …" where the list has Other). */
+function listAnswer(value: unknown, options: readonly string[]): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  const plain = options.find((o) => o.trim().toLowerCase() === text.toLowerCase());
+  if (plain) return plain.trim();
+  if (options.some(isOtherOption) && /^other\s*:/i.test(text)) return otherAnswer(text.replace(/^other\s*:/i, ""));
+  return null;
+}
+
+/**
+ * What a form's special questions were answered with. Anything that isn't one of the question's
+ * own choices is left out, so a made-up answer can't become a lead source.
+ */
+export function formExtras(questions: unknown, answers: Record<string, unknown>): FormExtras {
+  const list = (Array.isArray(questions) ? questions : []) as Array<Partial<IntakeQuestion>>;
+  const find = (type: SpecialQuestionType) => list.find((q) => q.type === type && typeof q.key === "string");
+  const heard = find("heard_about");
+  const services = find("services");
+  const kind = find("client_type");
+  const ticked = services && Array.isArray(answers[services.key!]) ? (answers[services.key!] as unknown[]) : [];
+  return {
+    heardAbout: heard ? listAnswer(answers[heard.key!], heard.options ?? []) : null,
+    services: services ? [...new Set(ticked.map((v) => listAnswer(v, services.options ?? [])).filter((v): v is string => Boolean(v)))] : [],
+    clientType: kind ? listAnswer(answers[kind.key!], kind.options ?? []) : null,
+  };
+}
+
+/** The special questions a form asks that are required and weren't answered (by their labels). */
+export function missingExtras(questions: unknown, answers: Record<string, unknown>): string[] {
+  const list = (Array.isArray(questions) ? questions : []) as Array<Partial<IntakeQuestion>>;
+  const got = formExtras(list, answers);
+  return list
+    .filter((q) => q.required && q.type && isSpecialQuestion(q.type))
+    .filter((q) => (q.type === "heard_about" ? !got.heardAbout : q.type === "services" ? !got.services.length : !got.clientType))
+    .map((q) => q.label ?? "");
+}
+
+/**
+ * The request's title from what they ticked: "House washing, Roof cleaning", with "Commercial: " in
+ * front for a business, so the office and its notice see the work at a glance. The form's name when
+ * nothing was ticked.
+ */
+export function formRequestTitle(formName: string, extras: Pick<FormExtras, "services" | "clientType">): string {
+  if (!extras.services.length) return formName;
+  const commercial = extras.clientType && /commercial|business/i.test(extras.clientType) ? "Commercial: " : "";
+  const title = `${commercial}${extras.services.join(", ")}`;
+  return title.length > 200 ? `${title.slice(0, 197)}...` : title;
+}
+
+/** Where a website visitor came from, as the embedded form passes it on (embed.ts). */
+export interface FormTracking {
+  /** The website page the form was on, without its ?query. */
+  page?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  /** A Google Ads click. */
+  gclid?: string;
+  /** A Facebook or Instagram ad click. */
+  fbclid?: string;
+}
+export const TRACKING_KEYS = ["utm_source", "utm_medium", "utm_campaign", "gclid", "fbclid"] as const;
+
+/** Printable text only, spaces tidied, cut to `max`; null when nothing is left. */
+const cleanText = (value: unknown, max: number) => {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, max) : null;
+};
+
+/**
+ * The tracking a form was sent with, tidied: the page as an http(s) address with no ?query or
+ * #part (so nothing personal a page's address might hold is kept), the campaign words and click ids
+ * as short text. Anything else is dropped.
+ */
+export function cleanTracking(raw: unknown): FormTracking {
+  const given = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const out: FormTracking = {};
+  const page = cleanText(given.page, 500);
+  const m = page ? /^(https?:\/\/[^\s?#]+)/i.exec(page) : null;
+  if (m) out.page = m[1]!.slice(0, 300);
+  for (const key of TRACKING_KEYS) {
+    const value = cleanText(given[key], key === "gclid" || key === "fbclid" ? 200 : 100);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** The request's details lines for where it came from, as the office reads them. Empty when nothing's known. */
+export function trackingLines(tracking: FormTracking): string[] {
+  const lines: string[] = [];
+  if (tracking.page) lines.push(`Sent from this page: ${tracking.page}`);
+  const campaign = [
+    tracking.utm_source && `source ${tracking.utm_source}`,
+    tracking.utm_medium && `medium ${tracking.utm_medium}`,
+    tracking.utm_campaign && `campaign ${tracking.utm_campaign}`,
+  ].filter(Boolean);
+  if (campaign.length) lines.push(`Ad or campaign link: ${campaign.join(", ")}`);
+  if (tracking.gclid) lines.push(`Came from a Google Ads click (gclid ${tracking.gclid})`);
+  if (tracking.fbclid) lines.push(`Came from a Facebook or Instagram link (fbclid ${tracking.fbclid})`);
+  return lines;
+}
+
+// ---------------------------------------------------------------------------------------------
+// How a form looks on the business's website (intake_forms.look)
+// ---------------------------------------------------------------------------------------------
+
+/** The fonts a form can be shown in, from Google Fonts (loaded on the form's page only when picked). */
+export const FORM_FONTS = ["Jost", "Montserrat", "Poppins", "Open Sans", "Roboto", "Lato", "Inter", "Nunito"] as const;
+export type FormFont = (typeof FORM_FONTS)[number];
+
+export interface FormLook {
+  /** The buttons' and picked choices' color, like "#005DC8"; null keeps the app's own. */
+  accent: string | null;
+  /** null keeps the app's own font. */
+  font: FormFont | null;
+  /** A short line under the form's name: "We'll get back to you within 24 hours." */
+  header: string | null;
+}
+
+export const FORM_HEADER_MAX = 140;
+
+/** A form's look as saved, with anything that isn't a color, one of the fonts or a short line dropped. */
+export function formLook(raw: unknown): FormLook {
+  const given = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const accent = typeof given.accent === "string" && /^#[0-9a-f]{6}$/i.test(given.accent.trim()) ? given.accent.trim().toUpperCase() : null;
+  const font = (FORM_FONTS as readonly string[]).find((f) => f === given.font) as FormFont | undefined;
+  return { accent, font: font ?? null, header: cleanText(given.header, FORM_HEADER_MAX) };
+}
+
+/** A font with the device's own behind it, for while it loads or if Google Fonts can't be reached. */
+export const formFontStack = (font: FormFont) => `"${font}", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
+
+/** The Google Fonts stylesheet for a form's font. */
+export const formFontUrl = (font: FormFont) => `https://fonts.googleapis.com/css2?family=${font.replace(/ /g, "+")}:wght@400;500;600;700;800&display=swap`;
 
 // ---------------------------------------------------------------------------------------------
 // Checklists (public.checklist_templates)
