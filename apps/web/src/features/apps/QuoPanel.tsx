@@ -211,7 +211,9 @@ function IncomingCard({ state, onChanged }: { state: QuoState; onChanged: () => 
     <section className="card card-pad stack-sm" aria-labelledby="quo-incoming" style={{ gap: 10 }}>
       <h2 id="quo-incoming" className="section-title" style={{ fontSize: 16 }}>Replies</h2>
       {state.webhook_set ? (
-        <div className="row" style={{ gap: 10 }}><Icon name="check" size={16} /><span className="grow">Quo tells the app when a text comes in. Texts from your test numbers land in Messages; all others are dropped.</span></div>
+        <div className="row" style={{ gap: 10 }}><Icon name="check" size={16} /><span className="grow">{state.test_only
+          ? "Quo tells the app when a text comes in. While a brand is in test mode (Settings → Sending), only texts from your test numbers land in Messages; all others are dropped."
+          : "Quo tells the app when a text comes in. Customers' texts land in Messages, on their client's timeline, or under Unknown numbers."}</span></div>
       ) : (
         <>
           <span className="muted small">
