@@ -7,7 +7,8 @@
 -- past clients" (which still leaves out anyone quoted lately), and is the server's alone. GoHighLevel's
 -- deals come in as quotes of their own (202612010004001_ghl_deal_quotes.sql), worth the deal and dated
 -- the day it was made, are kept from being sent or answered the same way, and are archived when GHL no
--- longer has the deal (back again if it does). Every person and number
+-- longer has the deal (back again if it does). A lead's stage or brand chosen in the app is kept by later
+-- imports (202612010014001_import_keeps_app_lead_stage.sql). Every person and number
 -- here is made up.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
@@ -323,3 +324,77 @@ select cfg.check((select status = 'approved' and not custom_fields ? 'gone_from_
 select cfg.check((select status = 'archived' from public.quotes where id = :'deal_sent'), 'the office''s archived one stays archived');
 select cfg.check((select count(*) = 0 from public.notifications where company_id = :'co' and kind in ('quote', 'request'))
                  and (select count(*) = 0 from public.quote_alerts where company_id = :'co'), 'and still nobody is told');
+
+\o
+\echo 'A lead moved on the sales board keeps its stage'
+\o /dev/null
+
+-- 202612010014001_import_keeps_app_lead_stage.sql: a GHL lead follows GHL's stage each night until
+-- someone moves it here; from then on the import leaves the stage alone (and still brings its details).
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Inbound Lead.', 'brand', 'washing', 'stage', 'inbound', 'created_on', '2026-11-21')));
+select public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Hot Inbound Lead.', 'brand', 'washing', 'stage', 'hot', 'created_on', '2026-11-21')));
+commit;
+select cfg.check((select stage = 'hot' and not stage_set_here from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'a lead nobody moved here still follows GHL''s stage');
+
+begin;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000000001", "role": "authenticated"}', true);
+update public.requests set stage = 'reached_out' where company_id = :'co' and source_id = 'ghl:opp:o2';
+commit;
+select cfg.check((select stage = 'reached_out' and stage_set_here from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'moving it on the board marks the stage as set here');
+
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Estimate booked.', 'brand', 'washing', 'stage', 'estimate_booked', 'created_on', '2026-11-21')));
+commit;
+select cfg.check((select stage = 'reached_out' and details = 'From GoHighLevel: Estimate booked.' from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'the next import keeps the stage the office chose and still brings GHL''s details');
+
+-- GHL moving only the stage of a lead the office already moved: nothing to write, so not "changed".
+begin;
+set local role service_role;
+:as_server;
+select (public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Estimate booked.', 'brand', 'washing', 'stage', 'remote_quote', 'created_on', '2026-11-21'))) -> 0 ->> 'changed')::boolean as stage_only_changed \gset
+commit;
+select cfg.check(not :'stage_only_changed'::boolean and (select stage = 'reached_out' from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'GHL moving only the stage of a lead moved here writes nothing');
+
+-- The office moves it to the lights board; GHL still says washing: it stays lights.
+begin;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000000001", "role": "authenticated"}', true);
+update public.requests set brand = 'lights' where company_id = :'co' and source_id = 'ghl:opp:o2';
+commit;
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Estimate booked.', 'brand', 'washing', 'stage', 'remote_quote', 'created_on', '2026-11-21')));
+commit;
+select cfg.check((select brand = 'lights' and brand_set_here from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'a brand chosen here is kept too');
+
+-- "Auto" (no stage) hands the stage back to GHL.
+begin;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "cf610000-0000-0000-0000-000000000001", "role": "authenticated"}', true);
+update public.requests set stage = null where company_id = :'co' and source_id = 'ghl:opp:o2';
+commit;
+begin;
+set local role service_role;
+:as_server;
+select public.import_cf_ghl(:'co', 'requests', jsonb_build_array(
+  jsonb_build_object('source_id', 'ghl:opp:o2', 'client_id', :'dee', 'title', 'Washing lead', 'details', 'From GoHighLevel: Estimate booked.', 'brand', 'washing', 'stage', 'remote_quote', 'created_on', '2026-11-21')));
+commit;
+select cfg.check((select stage = 'remote_quote' and not stage_set_here from public.requests where company_id = :'co' and source_id = 'ghl:opp:o2'),
+                 'choosing Auto for the stage lets GHL set it again');
