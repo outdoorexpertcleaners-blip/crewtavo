@@ -47,7 +47,14 @@ const lineLabel = (l: Line) => (l === "lights" ? "Lighting line" : "Wash line");
 interface QuoLines { lines: Array<{ brand: Line; name: string; number: string }>; test_only: boolean; practice: boolean }
 const ICON: Record<string, IconName> = { email: "mail", sms: "messages", note: "note", call: "phone" };
 
-interface Msg { id: string; channel: string; direction: string; subject: string | null; body: string; status: string; created_at: string; line: string | null; client: { id: string; display_name: string } | null }
+interface Msg { id: string; channel: string; direction: string; subject: string | null; body: string; status: string; created_at: string; line: string | null; external_id: string | null; client: { id: string; display_name: string } | null }
+
+/**
+ * Whether the latest message means it's the business's turn: it's theirs and came in live. A text
+ * brought in from Quo's history (external_id "quo:…", services/quoHistory.ts) is an old one, often
+ * answered by phone or in person, so it never counts as waiting on a reply.
+ */
+const waitingOn = (m: { direction: string; external_id: string | null }) => m.direction === "in" && !m.external_id?.startsWith("quo:");
 
 export function MessagesPage() {
   const session = useSession();
@@ -75,7 +82,7 @@ export function MessagesPage() {
     queryFn: async () => {
       let q = supabase()
         .from("messages")
-        .select("id, channel, direction, subject, body, status, created_at, line, client:clients(id, display_name)")
+        .select("id, channel, direction, subject, body, status, created_at, line, external_id, client:clients(id, display_name)")
         .eq("company_id", session.company.id)
         .in("channel", [...f.channels])
         .not("client_id", "is", null)
@@ -94,8 +101,8 @@ export function MessagesPage() {
       if (existing) existing.count++;
       else seen.set(m.client.id, { ...m, count: 1 });
     }
-    // Unresponded: the latest message is theirs, as Quo's filter.
-    return [...seen.values()].filter((c) => filter !== "in" || c.direction === "in").filter((c) => !term || c.client!.display_name.toLowerCase().includes(term.toLowerCase()) || c.body.toLowerCase().includes(term.toLowerCase()));
+    // Unresponded: the latest message is theirs (and not an old one from Quo's history), as Quo's filter.
+    return [...seen.values()].filter((c) => filter !== "in" || waitingOn(c)).filter((c) => !term || c.client!.display_name.toLowerCase().includes(term.toLowerCase()) || c.body.toLowerCase().includes(term.toLowerCase()));
   }, [messages.data, term, filter]);
   // Each line's conversations waiting on a reply, for the counts beside them (as Quo's unread counts).
   const waiting = useQuery({
@@ -103,11 +110,11 @@ export function MessagesPage() {
     enabled: lines.length > 0,
     refetchInterval: 30_000,
     queryFn: async () => {
-      const rows = unwrap(await supabase().from("messages").select("client_id, direction, line").eq("company_id", session.company.id).eq("channel", "sms").not("line", "is", null).not("client_id", "is", null).order("created_at", { ascending: false }).limit(500));
-      const latest = new Map<string, { direction: string; line: string | null }>();
+      const rows = unwrap(await supabase().from("messages").select("client_id, direction, line, external_id").eq("company_id", session.company.id).eq("channel", "sms").not("line", "is", null).not("client_id", "is", null).order("created_at", { ascending: false }).limit(500));
+      const latest = new Map<string, { direction: string; line: string | null; external_id: string | null }>();
       for (const r of rows) if (!latest.has(`${r.line}:${r.client_id}`)) latest.set(`${r.line}:${r.client_id}`, r);
       const counts: Record<string, number> = {};
-      for (const r of latest.values()) if (r.direction === "in" && r.line) counts[r.line] = (counts[r.line] ?? 0) + 1;
+      for (const r of latest.values()) if (waitingOn(r) && r.line) counts[r.line] = (counts[r.line] ?? 0) + 1;
       return counts;
     },
   });
@@ -176,7 +183,7 @@ export function MessagesPage() {
                     {c.direction === "in" ? "" : c.direction === "internal" ? "Note: " : "You: "}{c.subject ? `${c.subject} · ` : ""}<MessageBody body={c.body} />
                   </span>
                 </span>
-                {c.direction === "in" && <span className="quo-unread" title="Waiting on a reply" />}
+                {waitingOn(c) && <span className="quo-unread" title="Waiting on a reply" />}
               </button>
             ))}
           </div>

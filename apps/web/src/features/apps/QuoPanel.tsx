@@ -8,16 +8,23 @@
  * and "Pretend a reply" files a text from a test number as if it came in. Connecting the real
  * workspace takes its API key and a line per brand; incoming texts come here only once someone asks
  * (a webhook in the Quo workspace).
+ *
+ * "Bring in past texts" (owners and admins, connected only) copies the lines' old conversations onto
+ * the clients' timelines (POST /apps/quo/history, services/quoHistory.ts): "Check first" counts,
+ * "Bring them in" files them, each pressing again by itself until Quo has no more. It only reads
+ * from Quo; nothing is ever sent.
  */
 import { phoneDisplay as formatPhone } from "@crewtavo/core/phone";
 import type { QuoLine } from "@crewtavo/core/quo";
 import { useMutation } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { ADMINS } from "@crewtavo/core/roles";
+import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { Field, FormError } from "@/components/ui/Field";
 import { Icon } from "@/components/ui/Icon";
 import { api } from "@/lib/api";
+import { useSession } from "@/lib/session";
 import type { AppRow, QuoState } from "./catalog";
 
 const QUO_API_SETTINGS = "https://my.quo.com/settings/api";
@@ -54,6 +61,7 @@ export function QuoPanel({ app, onChanged }: { app: AppRow; onChanged: () => voi
       </section>
       {state.test_only && <TestNumbersCard numbers={state.test_numbers} onChanged={onChanged} />}
       {!state.practice && <IncomingCard state={state} onChanged={onChanged} />}
+      {!state.practice && <HistoryCard state={state} />}
       {state.test_only && <PretendCard numbers={state.test_numbers} />}
     </>
   );
@@ -249,6 +257,128 @@ function PretendCard({ numbers }: { numbers: string[] }) {
         <FormError error={send.error} />
         <div className="row"><Button type="submit" loading={send.isPending} disabled={!body.trim()}>File it</Button></div>
       </form>
+    </section>
+  );
+}
+
+interface HistoryCounts {
+  conversations: number;
+  messages: number;
+  filed: number;
+  already: number;
+  unknown: number;
+  unknown_numbers: number;
+  skipped: number;
+}
+type Brand = "washing" | "lights";
+interface HistoryResult {
+  dry_run: boolean;
+  more: boolean;
+  cursor: unknown;
+  lines: Partial<Record<Brand, HistoryCounts>>;
+  note: string | null;
+}
+type Totals = Partial<Record<Brand, HistoryCounts>>;
+
+const addCounts = (a: HistoryCounts | undefined, b: HistoryCounts): HistoryCounts =>
+  a ? { conversations: a.conversations + b.conversations, messages: a.messages + b.messages, filed: a.filed + b.filed, already: a.already + b.already, unknown: a.unknown + b.unknown, unknown_numbers: a.unknown_numbers + b.unknown_numbers, skipped: a.skipped + b.skipped } : b;
+
+const MONTHS = [1, 3, 6, 12, 18, 24];
+const n = (x: number) => x.toLocaleString();
+
+/** Where a stopped run got to, so "Carry on" picks it up there with the counts so far. */
+interface Stopped { dryRun: boolean; months: number; cursor: unknown; totals: Totals }
+
+/** Old texts from Quo onto the clients' timelines: a check first, then the real thing, each repeated until done (or picked up again after a stop). */
+function HistoryCard({ state }: { state: QuoState }) {
+  const session = useSession();
+  const [months, setMonths] = useState(12);
+  const [totals, setTotals] = useState<Totals | null>(null);
+  const [done, setDone] = useState<{ dry_run: boolean; note: string | null } | null>(null);
+  // A check has gone all the way through for these months: "Bring them in" is open from then on.
+  const [checked, setChecked] = useState(false);
+  const [stopped, setStopped] = useState<Stopped | null>(null);
+  const [presses, setPresses] = useState(0);
+  const stop = useRef(false);
+  const run = useMutation({
+    meta: { inline: true },
+    mutationFn: async ({ dryRun, resume }: { dryRun: boolean; resume?: Stopped }) => {
+      stop.current = false;
+      setDone(null);
+      setStopped(null);
+      setPresses(0);
+      let cursor: unknown = resume?.cursor;
+      let sum: Totals = resume?.totals ?? {};
+      setTotals(sum);
+      // At most 50 presses (about half an hour): a year of texts usually takes a few.
+      for (let i = 0; i < 50; i++) {
+        const res: HistoryResult = await api.post<HistoryResult>(`/apps/quo/history`, { months, dry_run: dryRun, ...(cursor ? { cursor } : {}) });
+        const next: Totals = { ...sum };
+        for (const brand of ["washing", "lights"] as const) if (res.lines[brand]) next[brand] = addCounts(next[brand], res.lines[brand]!);
+        sum = next;
+        setTotals(sum);
+        setPresses(i + 1);
+        cursor = res.cursor;
+        if (!res.more) return { dry_run: dryRun, note: null };
+        if (res.note || stop.current) {
+          setStopped({ dryRun, months, cursor, totals: sum });
+          return { dry_run: dryRun, note: res.note ?? "Stopped. Press \"Carry on\" to pick up where it stopped." };
+        }
+      }
+      setStopped({ dryRun, months, cursor, totals: sum });
+      return { dry_run: dryRun, note: "Stopped after a long run. Press \"Carry on\" to pick up where it stopped." };
+    },
+    onSuccess: (result) => {
+      setDone(result);
+      if (result.dry_run && !result.note) setChecked(true);
+    },
+  });
+  if (!ADMINS.includes(session.role)) return null;
+  const lineName = (brand: Brand) => state.lines[brand]?.name ?? (brand === "washing" ? "Wash line" : "Lighting line");
+  const all = totals ? Object.values(totals).reduce<HistoryCounts | undefined>((a, b) => (b ? addCounts(a, b) : a), undefined) : undefined;
+  const checking = run.isPending ? run.variables?.dryRun : done?.dry_run;
+  const resumable = stopped && stopped.months === months ? stopped : null;
+  return (
+    <section className="card card-pad stack-sm" aria-labelledby="quo-history">
+      <h2 id="quo-history" className="section-title" style={{ fontSize: 16 }}>Bring in past texts</h2>
+      <span className="muted small">
+        Copies your old Quo conversations onto each client's timeline in Messages, so you can see what was said before the app. It only reads from Quo: it never sends a text,
+        never tells the team, and never starts a follow-up. Old texts don't show as waiting on a reply. Texts with numbers that aren't a client here (or one of their contacts)
+        are skipped, and a number two clients share goes on the one added first. Pressing it again is safe: texts already in the app are skipped.
+      </span>
+      <div className="row wrap" style={{ gap: 8, alignItems: "flex-end" }}>
+        <Field label="How far back">
+          <select className="select" value={months} onChange={(e) => { setMonths(Number(e.target.value)); setTotals(null); setDone(null); setChecked(false); setStopped(null); run.reset(); }} disabled={run.isPending}>
+            {MONTHS.map((m) => <option key={m} value={m}>{m === 1 ? "The last month" : `The last ${m} months`}</option>)}
+          </select>
+        </Field>
+        <Button loading={run.isPending && run.variables?.dryRun === true && !run.variables.resume} disabled={run.isPending} onClick={() => run.mutate({ dryRun: true })}>Check first</Button>
+        <Button variant="primary" loading={run.isPending && run.variables?.dryRun === false && !run.variables.resume} disabled={run.isPending || !checked} onClick={() => run.mutate({ dryRun: false })}>Bring them in</Button>
+        {resumable && !run.isPending && <Button onClick={() => run.mutate({ dryRun: resumable.dryRun, resume: resumable })}>Carry on</Button>}
+        {run.isPending && <Button onClick={() => { stop.current = true; }}>Stop</Button>}
+      </div>
+      {!checked && !run.isPending && !resumable && <span className="muted small">Press "Check first" to see what would come in. Nothing is changed by a check.</span>}
+      {run.isPending && <span className="small">{checking ? "Checking" : "Bringing in texts"}… {presses > 0 ? `${n(all?.messages ?? 0)} texts looked at so far.` : "This can take a minute."}</span>}
+      {totals && all && (
+        <div className="stack-sm" style={{ gap: 4 }}>
+          {(["washing", "lights"] as const).map((brand) => totals[brand] && (
+            <span key={brand} className="small">
+              <strong>{lineName(brand)}</strong>: {n(totals[brand]!.messages)} texts in {n(totals[brand]!.conversations)} conversations.{" "}
+              {checking ? `${n(totals[brand]!.filed)} would be added` : `${n(totals[brand]!.filed)} added`}, {n(totals[brand]!.already)} already in the app,{" "}
+              {n(totals[brand]!.unknown)} from {n(totals[brand]!.unknown_numbers)} numbers that aren't clients{totals[brand]!.skipped ? `, ${n(totals[brand]!.skipped)} group or empty texts left out` : ""}.
+            </span>
+          ))}
+          {done && !run.isPending && (
+            <span className="small" style={{ fontWeight: 600 }}>
+              {done.dry_run
+                ? all.filed ? `Ready: ${n(all.filed)} texts would be added. Press "Bring them in" to add them.` : "Nothing new to bring in."
+                : all.filed ? `Done: ${n(all.filed)} texts added to your clients' timelines.` : "Done: nothing new to bring in."}
+            </span>
+          )}
+        </div>
+      )}
+      {done?.note && <span className="small" style={{ color: "var(--warning)", fontWeight: 600 }}>{done.note}</span>}
+      <FormError error={run.error} />
     </section>
   );
 }

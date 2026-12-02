@@ -7,6 +7,11 @@
  * brand is in test mode, only the test phones and the team, and a text to that brand's line from
  * anyone else is dropped without being kept. The test numbers shown and changed here are that same
  * list (sending.test_phones), not a second one.
+ *
+ *   POST /api/apps/quo/history   { months: 1..24, dry_run, cursor? } brings in past texts from the
+ *                                lines (services/quoHistory.ts), owners and admins only. Reads Quo,
+ *                                never sends. A press works for ~40 s; while "more" is true, press
+ *                                again with the cursor it gave back.
  */
 import { ADMINS, STAFF } from "@crewtavo/core";
 import { asksToStopTexts, smsKeyword } from "@crewtavo/core/marketing";
@@ -23,6 +28,7 @@ import { companySending, companyTeam, saveSending } from "../lib/sending";
 import { adminClient, type Db } from "../lib/supabase";
 import { loadSecret, saveSecret } from "../integrations/tokens";
 import { receiveText } from "../services/inboundTexts";
+import { HISTORY_MONTHS_MAX, historyCursor, historyStore, importQuoHistory, type HistoryCursor } from "../services/quoHistory";
 
 export const quo = new Hono<AppEnv>();
 
@@ -231,6 +237,36 @@ export async function receiveQuoText(env: Env, admin: Db, companyId: string, set
   await receiveText(admin, { from: text.from, body, sid: text.id || null, keyword: phrase ? "stop" : word, phrase, line }, [companyId]);
   return true;
 }
+
+const historyPlace = z.object({ after: z.string().max(2000).nullable(), done: z.boolean() });
+
+/**
+ * Past texts from the connected lines, on the clients' timelines (services/quoHistory.ts). A dry run
+ * only counts. The first press fixes the window (the last `months` months); each next press sends
+ * back the cursor the last one gave, until "more" is false. Never sends a text or tells anyone.
+ */
+quo.post("/apps/quo/history", requireUser, requireCompany(ADMINS, "apps"), async (c) => {
+  const body = await readJson(
+    c,
+    z.object({
+      months: z.number().int().min(1).max(HISTORY_MONTHS_MAX).default(12),
+      dry_run: z.boolean().default(true),
+      cursor: z.object({ since: z.string().datetime(), until: z.string().datetime(), lines: z.object({ washing: historyPlace.optional(), lights: historyPlace.optional() }) }).optional(),
+    }),
+  );
+  const account = await companyQuo(c.env, c.var.companyId);
+  if (!account || account.settings.practice || !account.apiKey) throw new HttpError(409, "Connect your Quo account first.");
+  const lines = account.settings.lines;
+  if (!lines.washing && !lines.lights) throw new HttpError(409, "Pick your Quo lines first.");
+  const cursor: HistoryCursor = body.cursor ?? historyCursor(body.months, lines);
+  try {
+    const result = await importQuoHistory({ apiKey: account.apiKey, companyId: c.var.companyId, lines, store: historyStore(adminClient(c.env), c.var.companyId), dryRun: body.dry_run, cursor });
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof QuoProblem) throw new HttpError(502, error.message);
+    throw error;
+  }
+});
 
 /** Test only: a test number "texts" the line, to try replies without a phone. */
 quo.post("/apps/quo/pretend", requireUser, requireCompany(ADMINS, "apps"), async (c) => {

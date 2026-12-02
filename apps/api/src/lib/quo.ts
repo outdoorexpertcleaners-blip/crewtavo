@@ -102,12 +102,27 @@ export async function quoLines(apiKey: string, fetcher: FetchLike = fetch): Prom
   return lines;
 }
 
-/** One text from a line. Quo's id for it, or why it wasn't sent. */
-export async function postQuoMessage(apiKey: string, line: QuoLine, message: { to: string; body: string }, fetcher: FetchLike = fetch): Promise<{ sent: boolean; id?: string; reason?: string; status?: number }> {
+/** Tries at one text when Quo says too many asks at once (429): it counts asks per second, so a second's wait is enough. */
+const SEND_TRIES = 3;
+
+/**
+ * One text from a line. Quo's id for it, or why it wasn't sent. When Quo says too many asks at once
+ * (429, as when past texts are being brought in on the same key), it waits a second or so and tries
+ * again, twice at most: a 429 means Quo didn't take the text, so trying again can't send it twice.
+ */
+export async function postQuoMessage(
+  apiKey: string, line: QuoLine, message: { to: string; body: string }, fetcher: FetchLike = fetch,
+  pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<{ sent: boolean; id?: string; reason?: string; status?: number }> {
   // Quo takes the number in E.164 (+14705550101) only.
   const to = phoneE164(message.to);
   if (!to) return { sent: false, reason: "That isn't a phone number Quo can text." };
-  const res = await call(apiKey, "/messages", { method: "POST", body: JSON.stringify({ from: line.id, to: [to], content: message.body }) }, fetcher);
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < SEND_TRIES; attempt++) {
+    if (attempt > 0) await pause(1000 * attempt + Math.floor(Math.random() * 500));
+    res = await call(apiKey, "/messages", { method: "POST", body: JSON.stringify({ from: line.id, to: [to], content: message.body }) }, fetcher);
+    if (res?.status !== 429) break;
+  }
   if (!res) return { sent: false, reason: "Couldn't reach Quo. Try again." };
   if (!res.ok) {
     const words = await refusal(res);
@@ -164,4 +179,66 @@ export async function quoSigned(key: string, h: { id?: string | null; timestamp?
     const [v, sig] = part.split(",", 2);
     return v === "v1" && Boolean(sig) && safeEqual(sig!, expected);
   });
+}
+
+/** A text as Quo's message list gives it (GET /messages, API version 2026-03-30). */
+export interface QuoMessage {
+  /** Quo's id for it ("AC…"), the same id a text sent from the app or one Quo posted here is kept with. */
+  id: string;
+  conversationId: string | null;
+  direction: "incoming" | "outgoing";
+  /** The number it came from: the customer's for an incoming text, the line's for an outgoing one. */
+  from: string;
+  /** Who it went to (for an incoming text, Quo puts the line itself here). */
+  to: string[];
+  text: string;
+  /** queued, sent, delivered, undelivered, received or failed. */
+  status: string;
+  createdAt: string;
+  phoneNumberId: string | null;
+  /** How many pictures or files came with it. */
+  media: number;
+}
+
+/** One page of a line's texts, or why Quo didn't give it (429: too many asks, wait `retryAfter` seconds). */
+export type QuoMessagesPage = { ok: true; messages: QuoMessage[]; next: string | null } | { ok: false; status: number | null; retryAfter: number | null; reason: string };
+
+/** Reads a message from Quo's list as it is, or null when it's missing what a text needs. */
+function quoMessage(raw: unknown): QuoMessage | null {
+  const m = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  if (typeof m.id !== "string" || !m.id) return null;
+  if (m.direction !== "incoming" && m.direction !== "outgoing") return null;
+  if (typeof m.createdAt !== "string" || Number.isNaN(Date.parse(m.createdAt))) return null;
+  return {
+    id: m.id,
+    conversationId: typeof m.conversationId === "string" ? m.conversationId : null,
+    direction: m.direction,
+    from: typeof m.from === "string" ? m.from : "",
+    to: Array.isArray(m.to) ? m.to.filter((n): n is string => typeof n === "string") : [],
+    text: typeof m.text === "string" ? m.text : typeof m.body === "string" ? m.body : "",
+    status: typeof m.status === "string" ? m.status : "",
+    createdAt: m.createdAt,
+    phoneNumberId: typeof m.phoneNumberId === "string" ? m.phoneNumberId : null,
+    media: Array.isArray(m.media) ? m.media.length : 0,
+  };
+}
+
+/**
+ * One page (up to 50) of the texts on a line since a moment, read only (Quo charges nothing for
+ * reading). `after` is the cursor the page before gave.
+ */
+export async function quoMessagesPage(apiKey: string, query: { phoneNumberId: string; since: string; after?: string | null }, fetcher: FetchLike = fetch): Promise<QuoMessagesPage> {
+  const params = new URLSearchParams({ phoneNumberId: query.phoneNumberId, "createdAt[gt]": query.since, limit: "50" });
+  if (query.after) params.set("after", query.after);
+  const res = await call(apiKey, `/messages?${params.toString()}`, {}, fetcher);
+  if (!res) return { ok: false, status: null, retryAfter: null, reason: "Couldn't reach Quo." };
+  if (!res.ok) {
+    const wait = Number(res.headers.get("retry-after"));
+    const words = await refusal(res);
+    const reason = res.status === 401 || res.status === 403 ? "Quo didn't accept the API key." : `Quo refused it (${res.status}${words ? `: ${words}` : ""}).`;
+    return { ok: false, status: res.status, retryAfter: Number.isFinite(wait) && wait > 0 ? wait : null, reason };
+  }
+  const body = (await res.json().catch(() => ({}))) as { data?: unknown[]; nextCursor?: string | null };
+  const messages = (Array.isArray(body.data) ? body.data : []).map(quoMessage).filter((m): m is QuoMessage => m !== null);
+  return { ok: true, messages, next: typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : null };
 }
