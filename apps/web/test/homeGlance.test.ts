@@ -383,6 +383,26 @@ describe("revenue per crew-hour", () => {
     const nothing = show({ data: { visits: [], jobs: [], entries: [] } });
     expect(nothing).toContain("No finished jobs yet this week");
   });
+
+  it("holds back the rate with under an hour on the clock, and says so", () => {
+    const html = show({ data: { visits: [data.visits[0]!], jobs: [], entries: [{ ...data.entries[0]!, endedAt: iso(DAY, "08:20") }] } });
+    // $600 over 20 minutes would read $1,800 an hour.
+    expect(html).toContain("– / crew-hour");
+    expect(html).not.toContain("$1,800");
+    expect(html).toContain("0.3 crew-hours");
+    expect(html).toContain("Not enough clock time yet: the $ per crew-hour shows from 1 crew-hour on.");
+    expect(html).not.toContain("Fills in once");
+  });
+
+  it("leaves out archived jobs", () => {
+    const withArchived = {
+      ...data,
+      visits: [...data.visits, { id: "z", jobId: "gone", day: DAY, status: "completed", kind: "job", price: null, brand: "washing" as const }],
+      jobs: [{ id: "gone", total: 5000, perVisit: false, monthly: false, archived: true }],
+      entries: [...data.entries, { visitId: "z", jobId: "gone", userId: "u1", startedAt: iso(DAY, "13:00"), endedAt: iso(DAY, "15:00"), category: "washing" }],
+    };
+    expect(show({ data: withArchived })).toContain("$1,500 from 2 finished job visits · 7 crew-hours");
+  });
 });
 
 /* ------------------------------------------------------------ Weekly reviews */

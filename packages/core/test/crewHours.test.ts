@@ -2,11 +2,11 @@
  * Revenue per crew-hour (src/crewHours.ts): Monday-to-Sunday weeks in the company's zone, what a
  * finished visit is worth (its own price, a per-visit job, a monthly plan, a one-off job split over
  * its days), the clock's hours on it (breaks and driving left out, a running clock up to now, an
- * entry with only the job), a day and the week, the brand switch, and the empty week before anyone
- * clocks in.
+ * entry with only the job), a day and the week, the brand switch, the empty week before anyone
+ * clocks in, archived jobs left out, no rate under an hour, and no rounding until the card shows it.
  */
 import { describe, expect, it } from "vitest";
-import { crewHourDays, crewHourTotal, crewHourWeeks, entryHours, lastWeekOf, perHour, visitRevenue, weekDays, weekOf, type WorkEntry, type WorkJob, type WorkVisit } from "../src/crewHours";
+import { crewHourDays, crewHourTotal, crewHourWeeks, entryHours, lastWeekOf, MIN_CREW_HOURS, perHour, visitRevenue, weekDays, weekOf, type WorkEntry, type WorkJob, type WorkVisit } from "../src/crewHours";
 
 const TZ = "America/New_York";
 // Wednesday, December 2, 2026: the week is Monday Nov 30 to Sunday Dec 6.
@@ -101,7 +101,8 @@ describe("a day and the week", () => {
 
   it("adds up the week", () => {
     const total = crewHourTotal(crewHourDays({ visits, jobs, entries, range: weekOf(TODAY), brand: "both", timeZone: TZ }));
-    expect(total).toEqual({ revenue: 1250, hours: 9, measured: 1050, rate: 116.67, visits: 3, unclocked: 1 });
+    expect(total).toMatchObject({ revenue: 1250, hours: 9, measured: 1050, visits: 3, unclocked: 1 });
+    expect(total.rate).toBeCloseTo(116.667, 3);
   });
 
   it("puts an older-clock entry with only the job on that job's finished visit that day", () => {
@@ -145,9 +146,21 @@ describe("this week against last week", () => {
     expect(empty.change).toBeNull();
   });
 
-  it("has nothing to divide by with no hours", () => {
+  it("has nothing to divide by with no hours, or too few to mean anything", () => {
+    expect(MIN_CREW_HOURS).toBe(1);
     expect(perHour(500, 0)).toBeNull();
+    expect(perHour(500, 0.5)).toBeNull();
+    expect(perHour(500, 1)).toBe(500);
     expect(perHour(500, 4)).toBe(125);
+  });
+
+  it("gives no rate for a week with under an hour on the clock, but still adds up its hours", () => {
+    // $500 with 10 minutes on the clock would be $3,000 an hour.
+    const w = crewHourWeeks({ visits: [visit({ id: "now", price: 500 })], jobs: [], entries: [entry("now", "08:00", "08:10")], brand: "both", timeZone: TZ, today: TODAY });
+    expect(w.total.rate).toBeNull();
+    expect(w.total.hours).toBeCloseTo(1 / 6, 6);
+    expect(w.hasClock).toBe(true);
+    expect(w.change).toBeNull();
   });
 });
 
@@ -159,13 +172,15 @@ describe("the brand clock (washing or lights all day, on no visit)", () => {
 
   it("sets the day's brand hours against all that brand's finished visits that day", () => {
     const d = crewHourDays({ visits: day, jobs, entries: [allDay(), allDay({ userId: "u2" })], range: weekOf(TODAY), brand: "both", timeZone: TZ }).find((x) => x.day === TODAY);
-    expect(d).toEqual({ day: TODAY, revenue: 1500, hours: 18, measured: 1500, rate: 83.33, visits: 3, unclocked: 0 });
+    expect(d).toMatchObject({ day: TODAY, revenue: 1500, hours: 18, measured: 1500, visits: 3, unclocked: 0 });
+    expect(d?.rate).toBeCloseTo(83.333, 3);
   });
 
   it("still counts when the first job of the day isn't marked done", () => {
     const visits = [visit({ id: "a", jobId: "A", status: "in_progress" }), ...day.slice(1)];
     const d = crewHourDays({ visits, jobs, entries: [allDay()], range: weekOf(TODAY), brand: "both", timeZone: TZ }).find((x) => x.day === TODAY);
-    expect(d).toMatchObject({ revenue: 1000, hours: 9, rate: 111.11, unclocked: 0 });
+    expect(d).toMatchObject({ revenue: 1000, hours: 9, unclocked: 0 });
+    expect(d?.rate).toBeCloseTo(111.111, 3);
   });
 
   it("goes with its own brand only, and not on a day with nothing of that brand finished", () => {
@@ -185,5 +200,44 @@ describe("the brand clock (washing or lights all day, on no visit)", () => {
     const entries = [allDay(), entry("a", "08:00", "10:00", { category: "visit", userId: "sub" })];
     const d = crewHourDays({ visits: day, jobs, entries, range: weekOf(TODAY), brand: "both", timeZone: TZ }).find((x) => x.day === TODAY);
     expect(d).toMatchObject({ revenue: 1500, measured: 1500, hours: 11, visits: 3 });
+  });
+});
+
+describe("archived jobs", () => {
+  const jobs = [job({ id: "live", total: 600 }), job({ id: "gone", total: 900, archived: true })];
+  const visits = [visit({ id: "a", jobId: "live" }), visit({ id: "x", jobId: "gone" }), visit({ id: "y", jobId: "gone", price: 300, day: "2026-12-01" })];
+
+  it("leave out their visits and the clock time on them", () => {
+    const entries = [
+      entry("a", "08:00", "11:00"), // 3 h on the live job
+      entry("x", "12:00", "16:00"), // on the archived job's visit
+      entry(null, "08:00", "10:00", { jobId: "gone", category: "visit" }, "2026-12-01"), // older clock, archived job only
+    ];
+    const total = crewHourTotal(crewHourDays({ visits, jobs, entries, range: weekOf(TODAY), brand: "both", timeZone: TZ }));
+    expect(total).toEqual({ revenue: 600, hours: 3, measured: 600, rate: 200, visits: 1, unclocked: 0 });
+  });
+
+  it("don't take a brand clock's day with them when the day had other finished work", () => {
+    // The brand clock only remembers the day's first job, here the archived one; the live job is still measured.
+    const entries = [entry(null, "08:00", "14:00", { jobId: "gone" })];
+    const d = crewHourDays({ visits, jobs, entries, range: weekOf(TODAY), brand: "both", timeZone: TZ }).find((x) => x.day === TODAY);
+    expect(d).toMatchObject({ revenue: 600, hours: 6, rate: 100, visits: 1 });
+  });
+});
+
+describe("rounding", () => {
+  it("is left to the card, so the week's hours and rate are the real ones, not sums of rounded days", () => {
+    // 20 minutes on each of three days: 1 hour, not 0.33 × 3 = 0.99 (which would be under an hour and show no rate).
+    const days = ["2026-11-30", "2026-12-01", "2026-12-02"];
+    const visits = days.map((day, i) => visit({ id: `v${i}`, jobId: null, price: 100, day }));
+    const entries = days.map((day, i) => entry(`v${i}`, "08:00", "08:20", {}, day));
+    const total = crewHourTotal(crewHourDays({ visits, jobs: [], entries, range: weekOf(TODAY), brand: "both", timeZone: TZ }));
+    expect(total.hours).toBeCloseTo(1, 9);
+    expect(total.rate).toBeCloseTo(300, 6);
+  });
+
+  it("splits a job's total without rounding each share", () => {
+    const visits = [visit({ id: "a" }), visit({ id: "b" }), visit({ id: "c" })];
+    expect(visitRevenue(visits[0]!, job({ id: "j1", total: 1000 }), visits)).toBeCloseTo(333.3333, 4);
   });
 });

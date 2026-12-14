@@ -348,7 +348,7 @@ export async function resetPrefs(db: PrefsDb, companyId: string, userId: string,
 /* ------------------------------------------------------------ Revenue per crew-hour */
 
 export interface CrewHoursData {
-  /** The finished job visits of this week and last, and every other visit of their jobs (to split a job's total). */
+  /** The finished job visits of this week and last, and every other visit of their jobs (to split a job's total). Core leaves out the archived jobs'. */
   visits: WorkVisit[];
   jobs: WorkJob[];
   /** The clock's entries on those visits, and on those jobs with no visit. */
@@ -370,12 +370,12 @@ export async function loadCrewHours(companyId: string, tz: string, today: string
   const done = [...dated, ...undated];
   const jobIds = [...new Set(done.map((v) => v.job_id).filter((id): id is string => Boolean(id)))];
   const doneIds = done.map((v) => v.id);
-  const jobs: Array<{ id: string; title: string; kind: string; billing_mode: string; pricing: string | null; invoice_schedule: string | null; invoice_day: number | null; lines: Array<{ name: string; quantity: number; unit_price: number }> }> = [];
+  const jobs: Array<{ id: string; title: string; kind: string; status: string; billing_mode: string; pricing: string | null; invoice_schedule: string | null; invoice_day: number | null; lines: Array<{ name: string; quantity: number; unit_price: number }> }> = [];
   const siblings: typeof done = [];
   const entries: Array<{ visit_id: string | null; job_id: string | null; user_id: string; started_at: string; ended_at: string | null; category: string }> = [];
   for (const part of chunks(jobIds)) {
     const [j, v] = await Promise.all([
-      db.from("jobs").select("id, title, kind, billing_mode, pricing, invoice_schedule, invoice_day, lines:job_line_items(name, quantity, unit_price)").eq("company_id", companyId).in("id", part).then(unwrap),
+      db.from("jobs").select("id, title, kind, status, billing_mode, pricing, invoice_schedule, invoice_day, lines:job_line_items(name, quantity, unit_price)").eq("company_id", companyId).in("id", part).then(unwrap),
       everyRow(() => db.from("visits").select(VISIT_FIELDS).eq("company_id", companyId).in("job_id", part).neq("status", "cancelled")),
     ]);
     jobs.push(...j);
@@ -398,7 +398,7 @@ export async function loadCrewHours(companyId: string, tz: string, today: string
   const visits = new Map([...siblings, ...done].map((v) => [v.id, v]));
   return {
     visits: [...visits.values()].map((v) => ({ id: v.id, jobId: v.job_id, day: visitDay(v, tz), status: v.status, kind: v.kind, price: v.price === null ? null : Number(v.price), brand: brandOf(v) })),
-    jobs: jobs.map((j) => ({ id: j.id, total: lineTotal(j.lines), perVisit: billsByVisit(j), monthly: monthlyPlan(j) })),
+    jobs: jobs.map((j) => ({ id: j.id, total: lineTotal(j.lines), perVisit: billsByVisit(j), monthly: monthlyPlan(j), archived: j.status === "archived" })),
     entries: entries.map((e) => ({ visitId: e.visit_id, jobId: e.job_id, userId: e.user_id, startedAt: e.started_at, endedAt: e.ended_at, category: e.category })),
   };
 }

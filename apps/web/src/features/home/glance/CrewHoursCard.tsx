@@ -5,7 +5,7 @@
  * (what a visit is worth, which clock time counts) are core crewHours.ts's; the reads are
  * ./data.ts loadCrewHours. Owners and admins only (data.ts glanceAccess.crewHours).
  */
-import { crewHourWeeks, type CrewHourDay } from "@crewtavo/core/crewHours";
+import { crewHourWeeks, MIN_CREW_HOURS, type CrewHourDay } from "@crewtavo/core/crewHours";
 import type { BrandChoice } from "@crewtavo/core/homeDashboard";
 import { useMemo, useState } from "react";
 import { Icon } from "@/components/ui/Icon";
@@ -16,8 +16,13 @@ import type { CrewHoursData } from "./data";
 import styles from "./Glance.module.css";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** "6.5 crew-hours". */
-const hoursText = (h: number) => `${Number.isInteger(h) ? h : h.toFixed(1)} ${h === 1 ? "crew-hour" : "crew-hours"}`;
+/** "6.5 crew-hours". Core doesn't round, so it's rounded here, once, to a tenth. */
+const hoursText = (hours: number) => {
+  const h = Math.round(hours * 10) / 10;
+  return `${Number.isInteger(h) ? h : h.toFixed(1)} ${h === 1 ? "crew-hour" : "crew-hours"}`;
+};
+/** Some clock time but no rate: under MIN_CREW_HOURS, which core won't divide by. The card says why. */
+const tooFewHours = (d: Pick<CrewHourDay, "hours" | "rate">) => d.hours > 0 && d.rate === null;
 const rateText = (rate: number | null) => (rate === null ? "–" : `${formatMoney(rate)}`);
 const dayName = (day: string, style: "short" | "long" = "short") => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", style === "short" ? { weekday: "short", timeZone: "UTC" } : { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
 
@@ -27,7 +32,8 @@ export function CrewHoursCard({ brand, today, tz, data, pending, error, retry, i
   const picked: CrewHourDay | null = weeks && day ? weeks.days.find((d) => d.day === day) ?? null : null;
   const shown = picked ?? weeks?.total ?? null;
   const tallest = weeks ? Math.max(1, ...weeks.days.map((d) => d.revenue)) : 1;
-  const change = weeks?.change ?? null;
+  // To the whole dollar, as it's shown, so a few cents' difference reads "Same as last week", not "▲ $0".
+  const change = weeks && weeks.change !== null ? Math.round(weeks.change) : null;
   return (
     <section className={`${styles.card} ${styles.span12}`} aria-labelledby="glance-crewhours">
       <div className={styles.cardHead}>
@@ -80,6 +86,8 @@ export function CrewHoursCard({ brand, today, tz, data, pending, error, retry, i
           </div>
           {!weeks.hasClock ? (
             <div className={styles.muted}>Fills in once the crew clocks in on jobs in the app.</div>
+          ) : tooFewHours(shown) ? (
+            <div className={styles.muted}>Not enough clock time yet: the $ per crew-hour shows from {hoursText(MIN_CREW_HOURS)} on.</div>
           ) : shown.unclocked > 0 ? (
             <div className={styles.muted}>{plural(shown.unclocked, "finished visit")} had no clock time, so {shown.unclocked === 1 ? "it's" : "they're"} in the revenue but not the average.</div>
           ) : null}

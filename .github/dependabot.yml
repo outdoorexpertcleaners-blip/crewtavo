@@ -1,0 +1,20 @@
+# Dependabot: weekly pull requests to keep the base image and the GitHub Actions up to date.
+#   * docker: the Dockerfile pins node:22-alpine by digest, so it never picks up security fixes on
+#     its own. Dependabot moves the digest (and the tag within 22) when a new image comes out.
+#   * github-actions: the workflows' actions (actions/checkout and the rest) in .github/workflows.
+# npm is left out on purpose: the owner doesn't want a pull request for every package bump (there'd
+# be a flood of them). Packages are updated by hand, a batch at a time, with the tests run.
+# close-pull-requests.yml lets Dependabot's pull requests through; it closes everyone else's.
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
