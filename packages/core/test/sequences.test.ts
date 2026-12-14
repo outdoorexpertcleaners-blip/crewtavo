@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fillSequence, inHours, inWindow, nextInWindow, SEQUENCE_TEMPLATES, sendWindow, sequenceStep, sequenceSteps, stillGoing, waitWords } from "../src/sequences";
+import { fillSequence, SEQUENCE_TRIGGERS, TRIGGER_LABEL, triggersFor, inHours, inWindow, nextInWindow, SEQUENCE_TEMPLATES, sendWindow, sequenceStep, sequenceSteps, stillGoing, waitWords } from "../src/sequences";
 
 const NY = "America/New_York";
 // Tuesday Nov 17, 2026, 14:00 in New York (EST, UTC-5).
@@ -75,6 +75,29 @@ describe("whether a run goes on", () => {
     for (const status of ["approved", "converted", "lost", "draft"]) expect(stillGoing("quote.sent", { status }).going).toBe(false);
     expect(stillGoing("job.completed", { status: "completed" }).going).toBe(true);
     expect(stillGoing("quote.sent", null).going).toBe(false);
+  });
+
+  it("keeps an accepted quote's going while it's accepted, and a declined one's while it's lost", () => {
+    for (const status of ["approved", "converted"]) expect(stillGoing("quote.accepted", { status }).going).toBe(true);
+    for (const status of ["lost", "sent", "archived"]) expect(stillGoing("quote.accepted", { status }).going).toBe(false);
+    expect(stillGoing("quote.declined", { status: "lost" }).going).toBe(true);
+    for (const status of ["sent", "approved", "converted"]) expect(stillGoing("quote.declined", { status }).going).toBe(false);
+  });
+});
+
+describe("what starts a sequence", () => {
+  it("a quote approved or turned into a job is accepted; one marked lost is declined", () => {
+    expect(triggersFor("quote.approved")).toEqual(["quote.accepted"]);
+    expect(triggersFor("quote.converted")).toEqual(["quote.accepted"]);
+    expect(triggersFor("quote.lost")).toEqual(["quote.declined"]);
+    expect(triggersFor("quote.sent")).toEqual(["quote.sent"]);
+    expect(triggersFor("quote.changes_requested")).toEqual([]);
+  });
+
+  it("every trigger has its words", () => {
+    for (const t of SEQUENCE_TRIGGERS) expect(TRIGGER_LABEL[t]).toBeTruthy();
+    expect(TRIGGER_LABEL["quote.accepted"]).toBe("Quote accepted");
+    expect(TRIGGER_LABEL["quote.declined"]).toBe("Quote declined");
   });
 });
 

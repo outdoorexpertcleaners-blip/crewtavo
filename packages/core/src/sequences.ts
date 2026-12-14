@@ -23,11 +23,13 @@
 import { isLeadStage, type Brand, type LeadStage } from "./pipeline";
 import { zoneOffsetMs, zonedTimeToUtc } from "./time";
 
-export const SEQUENCE_TRIGGERS = ["request.created", "quote.sent", "job.completed"] as const;
+export const SEQUENCE_TRIGGERS = ["request.created", "quote.sent", "quote.accepted", "quote.declined", "job.completed"] as const;
 export type SequenceTrigger = (typeof SEQUENCE_TRIGGERS)[number];
 export const TRIGGER_LABEL: Record<SequenceTrigger, string> = {
   "request.created": "A lead comes in",
   "quote.sent": "A quote is sent",
+  "quote.accepted": "Quote accepted",
+  "quote.declined": "Quote declined",
   "job.completed": "A job is completed",
 };
 
@@ -302,9 +304,27 @@ export const RESPONDED_ALERT = RESPONDED;
 export const PAUSED_ALERT = PAUSED;
 
 /**
+ * The activity that starts each trigger (activity.verb, written by the database's activity
+ * triggers). A quote is accepted when the client approves it, or when the office turns it straight
+ * into a job without an approval first; a declined quote is one marked lost. A quote approved and
+ * then converted still starts once: a run is unique per sequence and record.
+ */
+export const TRIGGER_VERBS: Record<SequenceTrigger, string[]> = {
+  "request.created": ["request.created"],
+  "quote.sent": ["quote.sent"],
+  "quote.accepted": ["quote.approved", "quote.converted"],
+  "quote.declined": ["quote.lost"],
+  "job.completed": ["job.completed"],
+};
+
+/** The triggers an activity verb starts. */
+export const triggersFor = (verb: string): SequenceTrigger[] => SEQUENCE_TRIGGERS.filter((t) => TRIGGER_VERBS[t].includes(verb));
+
+/**
  * Whether a run should go on, by the record it's about, as GoHighLevel's stop workflows decided:
  * a lead's texts stop once it's moved past Inbound Lead or has a quote; a follow-up once the quote
- * is answered; a review request runs to its end.
+ * is answered; an accepted quote's once it's no longer accepted (marked lost after all), a declined
+ * quote's once it's no longer lost (sent again or accepted); a review request runs to its end.
  */
 export function stillGoing(trigger: SequenceTrigger, subject: { status?: string | null; stage?: string | null } | null): { going: boolean; why?: string } {
   if (!subject) return { going: false, why: "The record was deleted" };
@@ -315,6 +335,14 @@ export function stillGoing(trigger: SequenceTrigger, subject: { status?: string 
   }
   if (trigger === "quote.sent") {
     if (!["sent", "changes_requested"].includes(subject.status ?? "")) return { going: false, why: "The quote was answered" };
+    return { going: true };
+  }
+  if (trigger === "quote.accepted") {
+    if (!["approved", "converted"].includes(subject.status ?? "")) return { going: false, why: "The quote isn't accepted any more" };
+    return { going: true };
+  }
+  if (trigger === "quote.declined") {
+    if (subject.status !== "lost") return { going: false, why: "The quote isn't declined any more" };
     return { going: true };
   }
   return { going: true };

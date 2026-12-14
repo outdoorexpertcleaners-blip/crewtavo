@@ -1,10 +1,11 @@
 /**
  * Sequences (core/sequences.ts): GoHighLevel-style workflows, run every minute (tasks.ts).
  *
- * 1. Start: what happened since the company's cursor (activity: a lead came in, a quote was sent, a
- *    job was completed) starts each enabled sequence for that trigger whose brand matches, once per
- *    record. A company's first pass only sets its cursor, so turning sequences on starts nothing
- *    for the past.
+ * 1. Start: what happened since the company's cursor (activity: a lead came in, a quote was sent,
+ *    accepted or declined, a job was completed) starts each enabled sequence for that trigger whose
+ *    brand matches, once per record. A company's first pass only sets its cursor, so turning
+ *    sequences on starts nothing for the past. Imports write no activity (crewtavo.quiet), so they
+ *    start nothing.
  * 2. Replies: a client who texted back (services/inboundTexts.ts noteSequenceReply sets reply_at)
  *    is handled by the sequence's on_reply: hot (stop, lead to Hot Inbound Lead, tell the office),
  *    pause (hold until resumed, tell the office) or stop.
@@ -18,7 +19,7 @@
 import { phoneE164 } from "@crewtavo/core/phone";
 import type { Brand } from "@crewtavo/core/pipeline";
 import {
-  fillSequence, inHours, nextInWindow, PAUSED_ALERT, RESPONDED_ALERT, sendWindow, sequenceSteps, stillGoing, waitWords,
+  fillSequence, inHours, nextInWindow, PAUSED_ALERT, RESPONDED_ALERT, SEQUENCE_TRIGGERS, sendWindow, sequenceSteps, stillGoing, TRIGGER_VERBS, triggersFor, waitWords,
   type OnReply, type SequenceStep, type SequenceTrigger, type SequenceVars,
 } from "@crewtavo/core/sequences";
 import { addDays, localDate } from "@crewtavo/core/time";
@@ -30,7 +31,8 @@ import { brandFor } from "./brand";
 import { textWithStopLine } from "./stopLine";
 import { noteRefusedText, numberStopped, textsOffTo } from "./textsOff";
 
-const TRIGGERS: SequenceTrigger[] = ["request.created", "quote.sent", "job.completed"];
+/** Every activity verb that starts some sequence (core TRIGGER_VERBS). */
+const VERBS = [...new Set(SEQUENCE_TRIGGERS.flatMap((t) => TRIGGER_VERBS[t]))];
 /** Steps done for one run in one go, so a loop of go-tos can't run forever. */
 const MAX_STEPS = 25;
 /** A paused follow-up nobody resumes ends after 30 days, as GoHighLevel's did. */
@@ -99,7 +101,7 @@ export async function processSequences(env: Env, options: { companyId?: string; 
 }
 
 /** Starts the company's sequences for what happened since its cursor. How many runs started. */
-async function startNew(admin: Db, companyId: string): Promise<number> {
+export async function startNew(admin: Db, companyId: string): Promise<number> {
   const { data: cursor } = await admin.from("sequence_cursors").select("last_activity_id").eq("company_id", companyId).maybeSingle();
   if (!cursor) {
     // First pass: start from now, never from the past.
@@ -109,12 +111,13 @@ async function startNew(admin: Db, companyId: string): Promise<number> {
   }
   const { data: events } = await admin
     .from("activity").select("id, verb, subject_type, subject_id")
-    .eq("company_id", companyId).gt("id", cursor.last_activity_id).in("verb", TRIGGERS).order("id").limit(200);
+    .eq("company_id", companyId).gt("id", cursor.last_activity_id).in("verb", VERBS).order("id").limit(200);
   if (!events?.length) return 0;
   const { data: sequences } = await admin.from("sequences").select("id, brand, trigger").eq("company_id", companyId).eq("enabled", true);
   let started = 0;
   for (const event of events) {
-    const matching = (sequences ?? []).filter((s) => s.trigger === event.verb);
+    const starts = triggersFor(event.verb);
+    const matching = (sequences ?? []).filter((s) => starts.includes(s.trigger as SequenceTrigger));
     if (!matching.length || !event.subject_id) continue;
     const who = await subjectOf(admin, companyId, event.subject_type, event.subject_id);
     if (!who) continue;
@@ -124,7 +127,7 @@ async function startNew(admin: Db, companyId: string): Promise<number> {
         company_id: companyId, sequence_id: s.id, client_id: who.clientId, subject_type: event.subject_type, subject_id: event.subject_id, brand: who.brand,
         log: [{ at: new Date().toISOString(), note: "Started" }],
       });
-      // The same record twice (a quote sent again): it's already going, or went.
+      // The same record twice (a quote sent again, or approved and then converted): it's already going, or went.
       if (!error) started++;
     }
   }
