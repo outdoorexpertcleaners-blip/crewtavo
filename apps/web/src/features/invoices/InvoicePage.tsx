@@ -52,7 +52,7 @@ import { editOffer } from "./editInvoice";
 import { lateFeeControls } from "./lateFees";
 import { CustomFieldsCard, useCustomFields } from "../customFields/CustomFields";
 
-const METHODS: Record<string, string> = { check: "Check", cash: "Cash", card: "Card", ach: "Bank transfer", other: "Other" };
+const METHODS: Record<string, string> = { check: "Check", cash: "Cash", card: "Card", ach: "Bank transfer", zelle: "Zelle", other: "Other" };
 /** A charge still going, or waiting on someone: the database lets an invoice have one at a time. */
 const LIVE_CHARGES = new Set(["waiting", "needs_approval", "charging", "processing", "failed", "needs_client"]);
 /** The totals roll to their new figures, cents and all, as lines, payments and the tax rate change. */

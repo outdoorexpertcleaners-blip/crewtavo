@@ -102,6 +102,14 @@ select t4.check((select count(*) from gone) = 0, 'Stripe payments can''t be dele
 with changed as (update public.payments set amount = 1 where processor_ref = 'pi_test_1' returning 1)
 select t4.check((select count(*) from changed) = 0, 'or edited');
 
+-- ===== Zelle ===============================================================================
+insert into public.invoices (company_id, client_id, subject) values (:'co', :'client', 'Zelle') returning id as zinv \gset
+insert into public.invoice_line_items (company_id, invoice_id, name, unit_price) values (:'co', :'zinv', 'House wash', 80);
+update public.invoices set status = 'sent' where id = :'zinv';
+select t4.expect_error(format('insert into public.payments (company_id, client_id, invoice_id, amount, method) values (%L, %L, %L, 80, %L)', :'co', :'client', :'zinv', 'venmo'), 'a method the app doesn''t know is refused');
+insert into public.payments (company_id, client_id, invoice_id, amount, method) values (:'co', :'client', :'zinv', 80, 'zelle');
+select t4.check((select status from public.invoices where id = :'zinv') = 'paid', 'a Zelle payment pays the invoice');
+
 -- ===== Credits that cover the whole invoice =================================================
 insert into public.invoices (company_id, client_id, subject) values (:'co', :'client', 'Covered') returning id as covered \gset
 insert into public.invoice_line_items (company_id, invoice_id, name, unit_price) values (:'co', :'covered', 'Repair', 100), (:'co', :'covered', 'Less deposit', -100);

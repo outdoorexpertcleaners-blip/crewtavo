@@ -1,3 +1,4 @@
+import { phoneMatchKey, phoneMatchPattern } from "@crewtavo/core/recipients";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
@@ -73,6 +74,45 @@ function useDuplicateEmail(email: string, exceptId?: string) {
 }
 
 /**
+ * Warns when other clients already have this phone number, however either was written: "(770)
+ * 680-6180" and "+17706806180" are one number (phoneMatchKey, its last 10 digits, as texts are
+ * matched to clients). Phones are kept as typed, so the query finds every phone with those digits in
+ * that order, under the person's own access like the email check, and the exact match is made here.
+ * Only once all 10 digits are in, so it doesn't warn about half a number.
+ */
+function useDuplicatePhone(phone: string, exceptId?: string) {
+  const { company } = useSession();
+  const key = useDeferredValue(phoneMatchKey(phone));
+  return useQuery({
+    queryKey: ["client-phone", company.id, key, exceptId],
+    enabled: key.length === 10,
+    meta: { silent: true },
+    queryFn: async () => {
+      let q = supabase().from("clients").select("id, display_name, phone").eq("company_id", company.id).ilike("phone", phoneMatchPattern(key)).order("display_name").limit(20);
+      if (exceptId) q = q.neq("id", exceptId);
+      return unwrap(await q).filter((c) => phoneMatchKey(c.phone) === key);
+    },
+  });
+}
+
+/** "Already used by" and the clients, each a link that opens them in a new tab; a long list is cut short. */
+function UsedBy({ clients }: { clients: Array<{ id: string; display_name: string }> }) {
+  const shown = clients.slice(0, 3);
+  return (
+    <span style={{ color: "var(--warning)", fontWeight: 600 }}>
+      Already used by{" "}
+      {shown.map((c, i) => (
+        <span key={c.id}>
+          {i > 0 && (i === shown.length - 1 && clients.length === shown.length ? " and " : ", ")}
+          <Link to={`/clients/${c.id}`} target="_blank">{c.display_name}</Link>
+        </span>
+      ))}
+      {clients.length > shown.length && ` and ${clients.length - shown.length} more`}
+    </span>
+  );
+}
+
+/**
  * The fields both client dialogs share, the business's own last. `error` is the save's, so a clash
  * on email or phone shows under that field. `current` is the client's saved custom field values.
  */
@@ -81,6 +121,8 @@ function ClientFieldset({ value, onChange, clientId, current, error }: { value: 
   const tags = useClientTags();
   const custom = useCustomFields("client");
   const duplicate = useDuplicateEmail(value.email, clientId);
+  // Only a warning: two clients can share a number (a couple, a landlord and tenant).
+  const samePhone = useDuplicatePhone(value.phone, clientId);
   return (
     <>
       <div className="form-grid">
@@ -91,11 +133,11 @@ function ClientFieldset({ value, onChange, clientId, current, error }: { value: 
           label="Email"
           optional
           error={fieldError(error, "email")}
-          hint={duplicate.data ? <span style={{ color: "var(--warning)", fontWeight: 600 }}>Already used by <Link to={`/clients/${duplicate.data.id}`} target="_blank">{duplicate.data.display_name}</Link></span> : undefined}
+          hint={duplicate.data ? <UsedBy clients={[duplicate.data]} /> : undefined}
         >
           <input className="input" type="email" value={value.email} onChange={set("email")} maxLength={200} autoComplete="off" />
         </Field>
-        <Field label="Phone" optional error={fieldError(error, "phone")}><input className="input" type="tel" value={value.phone} onChange={(e) => onChange({ ...value, phone: formatPhoneTyping(e.target.value) })} maxLength={40} autoComplete="off" /></Field>
+        <Field label="Phone" optional error={fieldError(error, "phone")} hint={samePhone.data?.length ? <UsedBy clients={samePhone.data} /> : undefined}><input className="input" type="tel" value={value.phone} onChange={(e) => onChange({ ...value, phone: formatPhoneTyping(e.target.value) })} maxLength={40} autoComplete="off" /></Field>
         <Field label="Lead source" optional>
           <input className="input" value={value.lead_source} onChange={set("lead_source")} list="lead-sources" maxLength={120} placeholder="Referral, Google, yard sign…" />
           <datalist id="lead-sources">{LEAD_SOURCES.map((s) => <option key={s} value={s} />)}</datalist>

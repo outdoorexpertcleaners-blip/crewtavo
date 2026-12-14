@@ -198,11 +198,11 @@ export const invoiceTools = {
     run: (ctx, a) => remindInvoices(salesScope(ctx), a.invoice_ids),
   }),
   record_payment: tool({
-    description: "Record a payment the client made outside the app's online pay page: cash, check, ACH or other, up to the balance due, with an optional tip and a note (a check number). A draft invoice becomes sent. Card payments come in through Stripe. Card refunds are made from the invoice page (Refund) or in Stripe.",
+    description: "Record a payment the client made outside the app's online pay page: cash, check, ACH, Zelle or other, up to the balance due, with an optional tip and a note (a check number). A draft invoice becomes sent. Card payments come in through Stripe. Card refunds are made from the invoice page (Refund) or in Stripe.",
     input: z.object({
       invoice_id: z.uuid(),
       amount: z.number().positive().max(1e8),
-      method: z.enum(["cash", "check", "ach", "other"]),
+      method: z.enum(["cash", "check", "ach", "zelle", "other"]),
       received_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Default today."),
       tip: z.number().min(0).max(1e6).optional(),
       notes: z.string().trim().max(500).optional(),

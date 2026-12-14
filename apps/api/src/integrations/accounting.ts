@@ -336,7 +336,7 @@ async function pushPayment(ctx: Ctx, paymentId: string): Promise<string | null> 
     .find((p: any) => p.reference_number === paymentId);
   const created = sent ?? (await zoho(ctx, "POST", "customerpayments", {
     customer_id: customerId,
-    payment_mode: payment.method === "ach" ? "Bank Transfer" : payment.method === "card" ? "Credit Card" : payment.method,
+    payment_mode: payment.method === "ach" ? "Bank Transfer" : payment.method === "card" ? "Credit Card" : payment.method === "zelle" ? "Zelle" : payment.method,
     amount: Number(payment.amount),
     date,
     reference_number: paymentId,

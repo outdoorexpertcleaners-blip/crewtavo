@@ -9,11 +9,11 @@
  * a duplicate, and that counts as recorded. The database also checks the balance, one payment at a
  * time (20261112000450_payments_within_balance.sql), for when someone else just recorded it.
  */
-import { paymentProblem } from "@crewtavo/core/money";
+import { paymentProblem, type PaymentMethod } from "@crewtavo/core/money";
 import { supabase, unwrap } from "@/lib/api";
 import { formatMoneyCents } from "@/lib/format";
 
-export type PaymentMethod = "check" | "cash" | "card" | "ach" | "other";
+export type { PaymentMethod };
 
 export interface PaymentRecord {
   /** Made once by the form (crypto.randomUUID()), and sent again with every try. */

@@ -80,7 +80,7 @@ export const hubZone = (company: { timezone?: string | null }) => company.timezo
 /** The day a visit was finished, or its scheduled day. */
 const doneOn = (v: PortalVisit, tz: string) => (v.completed_at ? dateIn(v.completed_at, tz) : v.scheduled_on);
 
-const METHOD: Record<string, string> = { card: "card", ach: "bank transfer", cash: "cash", check: "check", other: "payment" };
+const METHOD: Record<string, string> = { card: "card", ach: "bank transfer", zelle: "Zelle", cash: "cash", check: "check", other: "payment" };
 /** The business's arrival window when it gives one; a visit's end is how long the work takes, not when they come. */
 const when = (v: PortalVisit, tz: string, windowMin = 0) =>
   !v.starts_at

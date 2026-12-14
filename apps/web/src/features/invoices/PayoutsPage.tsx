@@ -27,7 +27,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   failed: { label: "Failed", tone: "danger" },
   canceled: { label: "Canceled", tone: "muted" },
 };
-const METHODS: Record<string, string> = { card: "Card", ach: "Bank", other: "Other", cash: "Cash", check: "Check" };
+const METHODS: Record<string, string> = { card: "Card", ach: "Bank", zelle: "Zelle", other: "Other", cash: "Cash", check: "Check" };
 
 export function PayoutsPage() {
   const session = useSession();

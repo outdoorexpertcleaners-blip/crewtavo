@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clientRecipients, contactMessages, phoneMatchKey, recipientNames, sendChoices, uniqueAddresses, type RecipientContact } from "../src/recipients";
+import { clientRecipients, contactMessages, phoneMatchKey, phoneMatchPattern, recipientNames, sendChoices, uniqueAddresses, type RecipientContact } from "../src/recipients";
 
 const client = { display_name: "Pat Lee", email: "pat@example.com", phone: "(540) 555-0111", sms_opt_out_at: null };
 const contact = (id: string, fields: Partial<RecipientContact>): RecipientContact => ({ id, name: id, email: null, phone: null, notify_email: true, notify_sms: true, ...fields });
@@ -78,6 +78,16 @@ describe("comparing phone numbers", () => {
 
   it("has nothing for what isn't a number", () => {
     for (const nothing of [null, undefined, "", "call the office", "555-01"]) expect(phoneMatchKey(nothing)).toBe("");
+  });
+
+  it("finds a number however it was typed with one LIKE pattern", () => {
+    const pattern = phoneMatchPattern(phoneMatchKey("(770) 680-6180"));
+    expect(pattern).toBe("%7%7%0%6%8%0%6%1%8%0%");
+    // As Postgres's LIKE reads it: % is anything, every other character itself.
+    const like = new RegExp(`^${pattern.replace(/%/g, ".*")}$`);
+    for (const spelling of ["+17706806180", "770-680-6180", "(770) 680-6180", "1 770.680.6180"]) expect(like.test(spelling)).toBe(true);
+    expect(like.test("(770) 680-6181")).toBe(false);
+    expect(phoneMatchPattern("")).toBe("");
   });
 });
 

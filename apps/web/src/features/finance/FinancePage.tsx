@@ -78,6 +78,7 @@ export function FinancePage() {
 const METHODS: Record<string, { label: string; icon: IconName; color: string }> = {
   card: { label: "Card", icon: "card", color: "var(--green)" },
   ach: { label: "Bank transfer", icon: "bank", color: "var(--invoice)" },
+  zelle: { label: "Zelle", icon: "smartphone", color: "var(--chat-teal)" },
   cash: { label: "Cash", icon: "cash", color: "var(--req)" },
   check: { label: "Check", icon: "receipt", color: "var(--chat-purple)" },
   other: { label: "Other", icon: "dollar", color: "var(--text-4)" },

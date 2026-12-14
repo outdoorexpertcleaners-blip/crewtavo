@@ -330,6 +330,14 @@ export const CURRENCIES = [
 export const currencyOffered = (code: string | null | undefined) => CURRENCIES.some((c) => c.code === String(code ?? "").toUpperCase());
 
 /**
+ * How a client paid, as payments.method allows it (20261016000300_billing.sql, and
+ * 202612140001001_zelle_payment_method.sql for Zelle). Zelle is its own method rather than "Bank
+ * transfer" or "Other" so the office can see at a glance what came in that way.
+ */
+export const PAYMENT_METHODS = ["check", "cash", "card", "ach", "zelle", "other"] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+/**
  * Why a payment can't be recorded against an invoice's balance, or null: it has to be more than
  * zero and not more than what's owed (a refund is a payment of its own, recorded in Crewtavo).
  */

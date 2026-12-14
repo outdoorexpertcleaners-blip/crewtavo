@@ -45,6 +45,14 @@ export function phoneMatchKey(value: string | null | undefined): string {
   return digits.length < 7 ? "" : digits.slice(-10);
 }
 
+/**
+ * A LIKE pattern that finds phone numbers kept as typed whose digits include `key`'s in order
+ * ("%7%7%0%6%8%0%6%1%8%0%"), so one query finds "(770) 680-6180" and "+17706806180" alike. It can
+ * find a little more than the number (a longer one with those digits inside), so compare what it
+ * finds by phoneMatchKey. Empty for an empty key.
+ */
+export const phoneMatchPattern = (key: string) => (/^\d+$/.test(key) ? `%${key.split("").join("%")}%` : "");
+
 const looksLikeEmail = (value: string | null | undefined): value is string => Boolean(value && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value.trim())) && !isPlaceholderEmail(value);
 
 export interface RecipientClient {
