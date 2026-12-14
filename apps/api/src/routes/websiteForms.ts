@@ -29,7 +29,7 @@
  */
 import { ADMINS } from "@crewtavo/core";
 import { readApplication } from "@crewtavo/core/careers";
-import { cleanFields, readSubmission, siteAllowed, siteHost, webAddress } from "@crewtavo/core/websiteForms";
+import { cleanFields, readSubmission, safeNext, siteAllowed, siteHost, webAddress } from "@crewtavo/core/websiteForms";
 import { emailKey } from "@crewtavo/core/email";
 import { privacyUrl } from "@crewtavo/core/privacyPolicy";
 import { Hono, type Context } from "hono";
@@ -107,8 +107,12 @@ function refuse(c: Ctx, json: boolean, status: ContentfulStatusCode, message: st
   return c.html(page, status, CORS);
 }
 
-/** Where people go after sending: the form's _next, its own thank-you page, or Crewtavo's. */
-const thanksPage = (c: Ctx, form: FoundForm, next: string | null) => next ?? form.redirect_url ?? `${appUrl(c)}/f/${form.key}/thanks`;
+/**
+ * Where people go after sending: the form's _next when it's on the business's own website (safeNext),
+ * its own thank-you page, or Crewtavo's.
+ */
+const thanksPage = (c: Ctx, form: FoundForm, next: string | null) =>
+  safeNext(next, [c.req.header("origin"), c.req.header("referer"), form.redirect_url, ...form.allowed_sites]) ?? form.redirect_url ?? `${appUrl(c)}/f/${form.key}/thanks`;
 const sentOk = (c: Ctx, json: boolean, next: string) => (json ? c.json({ ok: true, next }, 200, CORS) : c.redirect(next, 303));
 
 const TOO_MANY = { contact: "Too many messages. Try again later, or call us.", careers: "Too many applications. Try again later, or call us." } as const;

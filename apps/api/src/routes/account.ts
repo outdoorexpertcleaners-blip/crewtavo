@@ -760,7 +760,8 @@ account.post("/team/:userId/invite-link", requireUser, requireCompany(ADMINS, "t
 /**
  * "Forgot password" and "Email me a sign-in link". The link is sent from the person's company
  * mailbox when it has a working one (or the install's own email, which also takes over if the
- * mailbox fails), so it reaches everyone; without either it falls back to Supabase's mailer.
+ * mailbox fails), so it reaches everyone; without either it falls back to Supabase's mailer. An
+ * owner's or admin's link never goes through the company mailbox (see below).
  * Always answers the same way, so it can't reveal who has an account.
  */
 account.post("/auth/email-link", async (c) => {
@@ -783,14 +784,19 @@ account.post("/auth/email-link", async (c) => {
   const { data: userId } = await admin.rpc("user_id_for_email", { p_email: email });
   if (!userId) return c.json({ sent: true });
 
-  const { data: memberships } = await admin.from("memberships").select("company_id, company:companies(name, email)").eq("user_id", userId).eq("active", true);
+  const { data: memberships } = await admin.from("memberships").select("company_id, role, role_id, company:companies(name, email)").eq("user_id", userId).eq("active", true);
   // A company's own mailbox sends the link only when the person belongs to that one company. With
   // several, any of them could have added this person, and whoever runs a mailbox can read the link.
   const only = memberships?.length === 1 ? memberships[0]! : null;
   const onlyCompany = only?.company as unknown as { name: string; email: string | null } | undefined;
+  // Never for an owner or admin, though: anyone who can read the company mailbox (a crew member it's
+  // shared with, whoever set it up) could use the link to take over the account that runs the
+  // business. Theirs goes by the install's own email or Supabase's mailer. A custom role that can't
+  // be read counts as admin, to be safe.
+  const runsCompany = only ? await adminAccess(admin, only.company_id, only.role, only.role_id).catch(() => true) : false;
   // And only while it works: one whose sign-in failed (a changed or revoked app password, a refused
   // Resend key) would just fail again.
-  const mailbox = only ? await loadMailbox(c.env, only.company_id).catch(() => null) : null;
+  const mailbox = only && !runsCompany ? await loadMailbox(c.env, only.company_id).catch(() => null) : null;
   let sender: { id: string | null; name: string; email: string | null } | null = null;
   if (only && onlyCompany && mailbox && mailbox.status !== "error") {
     // Without the install's own email, only Supabase's mailer could take over from the mailbox, and

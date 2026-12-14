@@ -1,7 +1,7 @@
 -- Database tests for booking forms finding their client (20261103000100_booking_form_finds_clients):
--- a booking from a client the business has goes on their record by email or phone (changing nothing
--- about them) and their property with that street; anyone else is a new lead at a new property; only
--- the server can ask.
+-- a booking from a client the business has goes on their record by email or phone when the name agrees
+-- too (202612140004001_booking_form_client_needs_name), changing nothing about them, and their
+-- property with that street; anyone else is a new lead at a new property; only the server can ask.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -60,11 +60,23 @@ select bft.check((:'found'::jsonb ->> 'matched')::boolean and (:'found'::jsonb -
 select bft.check((select display_name = 'Cora Vance' and email = 'Cora@Birch-Home.test' and phone = '(540) 555-0177' from public.clients where id = :'cora'), 'the client''s saved name, email and phone stay');
 select bft.check((:'found'::jsonb ->> 'property_id')::uuid = :'cora_home' and not (:'found'::jsonb ->> 'new_property')::boolean, 'the property with that street, not a new one');
 
-select public.booking_form_client(:'co', 'Cora', null, '+1 540-555-0177', '{"line1": "40 Pine Ave"}') as found \gset
+select public.booking_form_client(:'co', 'cora  vance', null, '+1 540-555-0177', '{"line1": "40 Pine Ave"}') as found \gset
 select bft.check((:'found'::jsonb ->> 'client_id')::uuid = :'cora', 'the same phone number, written differently, finds Cora too');
 select bft.check((:'found'::jsonb ->> 'new_property')::boolean and (select client_id = :'cora' from public.properties where id = (:'found'::jsonb ->> 'property_id')::uuid),
   'a street she doesn''t have yet becomes her new property');
 select bft.check((select count(*) = 2 from public.clients where company_id = :'co' and email ilike 'cora@birch-home.test'), 'and no new Cora is made');
+
+-- Her phone or email with someone else's name is a new lead, never her record: anyone can type them.
+select public.booking_form_client(:'co', 'Mallory Stone', null, '(540) 555-0177', '{"line1": "12 Oak St"}') as found \gset
+select bft.check(not (:'found'::jsonb ->> 'matched')::boolean and (:'found'::jsonb ->> 'client_id')::uuid <> :'cora', 'her phone with a stranger''s name: a new lead');
+select bft.check((select client_id <> :'cora' from public.properties where id = (:'found'::jsonb ->> 'property_id')::uuid), 'at a property of their own, not hers');
+select public.booking_form_client(:'co', 'Mallory Vance', 'cora@birch-home.test') as found \gset
+select bft.check(not (:'found'::jsonb ->> 'matched')::boolean, 'her email with the same last name but another first name: a new lead');
+select public.booking_form_client(:'co', 'Cora', 'cora@birch-home.test') as found \gset
+select bft.check(not (:'found'::jsonb ->> 'matched')::boolean, 'a first name alone isn''t enough to be her');
+select public.booking_form_client(:'co', 'Corabelle Vance Jr.', null, '540.555.0177') as found \gset
+select bft.check((:'found'::jsonb ->> 'client_id')::uuid = :'cora', 'a longer first name that starts with hers, and a Jr., still finds her');
+select bft.check((select count(*) = 1 from public.clients where company_id = :'co' and display_name = 'Cora Vance'), 'and her record is never changed or copied');
 commit;
 
 \echo 'All booking form tests passed.'

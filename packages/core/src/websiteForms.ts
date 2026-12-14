@@ -214,6 +214,21 @@ export function siteAllowed(from: string | null | undefined, sites: readonly str
   return Boolean(host && sites.some((site) => host === site || host.endsWith(`.${site}`)));
 }
 
+/**
+ * A form's _next, when it's safe to send people there: only to the business's own websites, which are
+ * the page the message came from (its Origin or Referer), the form's own thank-you page, and its
+ * allowed websites, or their subdomains. Anything else is null, so the usual thank-you page shows:
+ * otherwise anyone could post to the form with _next set to their own site and use the business's
+ * Crewtavo address to send people there (an open redirect).
+ */
+export function safeNext(next: string | null | undefined, own: ReadonlyArray<string | null | undefined>): string | null {
+  const url = webAddress(next);
+  const host = siteHost(url);
+  if (!url || !host) return null;
+  const sites = own.map(siteHost).filter((site): site is string => Boolean(site));
+  return sites.some((site) => host === site || host.endsWith(`.${site}`)) ? url : null;
+}
+
 /** A field's name as people read it: how_did_you_hear is "How did you hear", firstName "First name". */
 export function fieldLabel(name: string): string {
   const words = name

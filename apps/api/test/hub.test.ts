@@ -463,6 +463,25 @@ describe("a quote brought in from Customer Factor, in the Client Hub", () => {
   });
 });
 
+describe("asking for changes to a quote in the Client Hub", () => {
+  it("leaves a note and marks the quote, counted against the visitor, and answers 429 past the limit", async () => {
+    const res = await hub({ t: "quote", id: QUOTE }, "/request-changes", { message: "Cheaper please" });
+    expect(res.status).toBe(200);
+    expect(state.calls.filter((c) => c.name === "rate_limit_hit").map((c) => [c.args.p_key, c.args.p_max, c.args.p_window_seconds])).toEqual([["hub-changes:unknown", 20, 3600]]);
+    expect(state.tables.quotes![0]!.status).toBe("changes_requested");
+    expect(state.tables.messages).toHaveLength(1);
+
+    // Past the limit: nothing is written, so a script can't fill the client's page with notes.
+    roofer();
+    state.rpcs.rate_limit_hit = () => ({ data: false, error: null });
+    const limited = await hub({ t: "quote", id: QUOTE }, "/request-changes", { message: "Cheaper please" });
+    expect(limited.status).toBe(429);
+    expect((await limited.json()).error).toBe("Too many tries. Try again later, or call us.");
+    expect(state.tables.quotes![0]!.status).toBe("sent");
+    expect(state.tables.messages ?? []).toHaveLength(0);
+  });
+});
+
 describe("referrals on the client's home page", () => {
   it("offers the client their link while Marketing is installed, and not once it's uninstalled", async () => {
     const company = state.tables.companies![0]!;

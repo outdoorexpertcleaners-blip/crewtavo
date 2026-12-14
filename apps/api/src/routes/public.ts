@@ -858,6 +858,8 @@ publicRoutes.post("/hub/:token/request-changes", async (c) => {
   if (l.t !== "quote") throw new HttpError(400, "Only quotes can have changes requested.");
   if (l.pv) throw new HttpError(400, "A preview can't ask for changes. Only the client's own link can.");
   const body = await readJson(c, z.object({ message: z.string().trim().min(3).max(2000) }));
+  // Each request writes a note on the client's page, so a script can't fill it up.
+  if (!(await allow(c.env, `hub-changes:${clientIp(c)}`, 20, 60 * 60))) throw new HttpError(429, "Too many tries. Try again later, or call us.");
   const admin = adminClient(c.env);
   const quote = must(await admin.from("quotes").select("client_id, status").eq("company_id", l.c).eq("id", l.id).maybeSingle(), "Quote not found.");
   if (quote.status !== "sent") throw new HttpError(409, "This quote isn't waiting for a response.");

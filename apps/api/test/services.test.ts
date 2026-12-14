@@ -395,7 +395,7 @@ describe("sign-in links", () => {
    * `companySends` says still works, or else the mail server on `smtpPort`. As in GoTrue, Supabase's
    * mailer won't send to her right after a link was made. Returns the emails that went out.
    */
-  async function emailLink(options: { status: string; companySends?: boolean; smtpPort?: number; env?: Env }) {
+  async function emailLink(options: { status: string; companySends?: boolean; smtpPort?: number; env?: Env; role?: string }) {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const companyId = crypto.randomUUID(); // mailboxes are cached by company
     const mailbox = options.smtpPort
@@ -405,7 +405,7 @@ describe("sign-in links", () => {
     const calls = serve((call) => {
       if (call.path === "rpc/rate_limit_hit") return true;
       if (call.path === "rpc/user_id_for_email") return "user-1";
-      if (call.path === "memberships") return [{ company_id: companyId, company: { name: "Acme Lawn Care", email: "office@acme.example" } }];
+      if (call.path === "memberships") return [{ company_id: companyId, role: options.role ?? "office", role_id: null, company: { name: "Acme Lawn Care", email: "office@acme.example" } }];
       if (call.method === "GET" && call.path === "integrations") return [{ status: options.status, settings: mailbox.settings }];
       if (call.path === "integration_secrets") return [{ ciphertext }];
       if (call.url.pathname === "/auth/v1/admin/generate_link") return { id: "user-1", email: "ana@example.com", hashed_token: "hashed-1", verification_type: "recovery" };
@@ -431,6 +431,16 @@ describe("sign-in links", () => {
   it("go out from the company's mailbox while it works", async () => {
     expect((await emailLink({ status: "connected", companySends: true })).emails).toEqual([{ from: company, link: true }]);
     expect((await emailLink({ status: "connected", companySends: true, env: noServerEmail })).emails).toEqual([{ from: company, link: true }]);
+  });
+
+  it("never go out from the company's mailbox to an owner or admin, whoever can read it could take over", async () => {
+    for (const role of ["owner", "admin"]) {
+      expect((await emailLink({ status: "connected", companySends: true, role })).emails).toEqual([{ from: server, link: true }]);
+      // Without the server's email, Supabase's mailer sends it, and the mailbox isn't tried.
+      const { emails, calls } = await emailLink({ status: "connected", companySends: true, role, env: noServerEmail });
+      expect(emails).toEqual([]);
+      expect(calls.find((c) => c.url.pathname === "/auth/v1/recover")?.body).toMatchObject({ email: "ana@example.com" });
+    }
   });
 
   it("skip a company mailbox whose sign-in failed and use the server's email", async () => {

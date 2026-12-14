@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanFields, exampleForm, fieldLabel, fieldRole, MAX_VALUE, messageEmail, promoLine, readSubmission, siteAllowed, siteHost, webAddress, type FieldValue } from "../src/websiteForms";
+import { cleanFields, exampleForm, fieldLabel, fieldRole, MAX_VALUE, messageEmail, promoLine, readSubmission, safeNext, siteAllowed, siteHost, webAddress, type FieldValue } from "../src/websiteForms";
 
 const read = (entries: Array<[string, unknown]>) => {
   const cleaned = cleanFields(entries);
@@ -167,6 +167,25 @@ describe("websites", () => {
     expect(webAddress("https://greenlawn.com/thanks")).toBe("https://greenlawn.com/thanks");
     expect(webAddress("/thanks")).toBeNull();
     expect(webAddress("data:text/html,hi")).toBeNull();
+  });
+
+  it("send people to _next only on the business's own websites", () => {
+    const own = ["https://www.greenlawn.com/contact", null, "https://greenlawn.com/thanks", "quotes.greenlawn.org"];
+    expect(safeNext("https://greenlawn.com/thank-you", own)).toBe("https://greenlawn.com/thank-you");
+    expect(safeNext("https://www.greenlawn.com/thank-you", own)).toBe("https://www.greenlawn.com/thank-you");
+    expect(safeNext("https://shop.greenlawn.com/", own)).toBe("https://shop.greenlawn.com/");
+    expect(safeNext("https://quotes.greenlawn.org/done", own)).toBe("https://quotes.greenlawn.org/done");
+    // Someone else's site, or one that only looks like it, is never a redirect.
+    expect(safeNext("https://evil.example/phish", own)).toBeNull();
+    expect(safeNext("https://greenlawn.com.evil.example/", own)).toBeNull();
+    expect(safeNext("https://notgreenlawn.com/", own)).toBeNull();
+    expect(safeNext("https://greenlawn.org/", own)).toBeNull();
+    expect(safeNext("javascript:alert(1)", own)).toBeNull();
+    expect(safeNext("//evil.example/", own)).toBeNull();
+    expect(safeNext(null, own)).toBeNull();
+    // Nothing to compare with: no redirect at all.
+    expect(safeNext("https://greenlawn.com/thanks", [])).toBeNull();
+    expect(safeNext("https://greenlawn.com/thanks", [null, "null", ""])).toBeNull();
   });
 });
 

@@ -172,6 +172,16 @@ describe("a message from the website's own form", () => {
     expect((await post("email=jane%40example.com&_next=https%3A%2F%2Fgreenlawn.example%2Fsent")).headers.get("location")).toBe("https://greenlawn.example/sent");
   });
 
+  it("never sends people to another website with _next (an open redirect)", async () => {
+    withForm({ redirect_url: "https://greenlawn.example/thanks" });
+    expect((await post("email=jane%40example.com&_next=https%3A%2F%2Fevil.example%2Flogin")).headers.get("location")).toBe("https://greenlawn.example/thanks");
+    expect((await post("email=jane%40example.com&_next=https%3A%2F%2Fgreenlawn.example.evil.example%2F")).headers.get("location")).toBe("https://greenlawn.example/thanks");
+    withForm();
+    expect((await post("email=jane%40example.com&_next=https%3A%2F%2Fevil.example%2Flogin")).headers.get("location")).toBe(THANKS);
+    // The page it was sent from is the business's own, so its _next there works without a thank-you page set.
+    expect((await post("email=jane%40example.com&_next=https%3A%2F%2Fwww.greenlawn.example%2Fsent")).headers.get("location")).toBe("https://www.greenlawn.example/sent");
+  });
+
   it("tells a bot that filled in _gotcha it worked, and keeps nothing", async () => {
     const db = withForm();
     const res = await post("email=bot%40spam.example&_gotcha=http%3A%2F%2Fspam.example");
