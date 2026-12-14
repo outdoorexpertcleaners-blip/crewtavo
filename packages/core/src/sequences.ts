@@ -28,8 +28,8 @@ export type SequenceTrigger = (typeof SEQUENCE_TRIGGERS)[number];
 export const TRIGGER_LABEL: Record<SequenceTrigger, string> = {
   "request.created": "A lead comes in",
   "quote.sent": "A quote is sent",
-  "quote.accepted": "Quote accepted",
-  "quote.declined": "Quote declined",
+  "quote.accepted": "A quote is accepted",
+  "quote.declined": "A quote is declined",
   "job.completed": "A job is completed",
 };
 

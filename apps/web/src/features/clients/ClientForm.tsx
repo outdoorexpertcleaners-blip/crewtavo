@@ -83,12 +83,16 @@ function useDuplicateEmail(email: string, exceptId?: string) {
 function useDuplicatePhone(phone: string, exceptId?: string) {
   const { company } = useSession();
   const key = useDeferredValue(phoneMatchKey(phone));
+  // A whole number: 10 digits, or 11 starting with the country code 1. Not the first 10 of an 11-digit
+  // one still being typed ("1770680618…"), which would briefly warn about someone else's number.
+  const digits = useDeferredValue(phone.replace(/\D/g, ""));
+  const whole = digits.length === 10 || (digits.length === 11 && digits.startsWith("1"));
   return useQuery({
     queryKey: ["client-phone", company.id, key, exceptId],
-    enabled: key.length === 10,
+    enabled: key.length === 10 && whole,
     meta: { silent: true },
     queryFn: async () => {
-      let q = supabase().from("clients").select("id, display_name, phone").eq("company_id", company.id).ilike("phone", phoneMatchPattern(key)).order("display_name").limit(20);
+      let q = supabase().from("clients").select("id, display_name, phone").eq("company_id", company.id).ilike("phone", phoneMatchPattern(key)).order("display_name").limit(100);
       if (exceptId) q = q.neq("id", exceptId);
       return unwrap(await q).filter((c) => phoneMatchKey(c.phone) === key);
     },

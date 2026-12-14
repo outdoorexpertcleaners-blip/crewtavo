@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import { emailAuthLink } from "../lib/auth";
 import { renderEmail } from "../lib/email";
 import { dbError, HttpError, must } from "../lib/http";
-import { sendEmail } from "../lib/notify";
+import { emailConfigured, sendEmail } from "../lib/notify";
 import { forgetTeam } from "../lib/sending";
 import { adminClient, type Db } from "../lib/supabase";
 
@@ -82,7 +82,7 @@ export async function welcomeLink(env: Env, base: string, email: string): Promis
  * It goes out from the company's own mailbox (Settings → Email), not Supabase's mailer, which on
  * hosted projects only reaches the project's own team.
  */
-export async function sendInvite(s: TeamScope, to: { email: string; name?: string | null }, link: string | null) {
+export async function sendInvite(s: TeamScope, to: { email: string; name?: string | null }, link: string | null, givesAdmin = false) {
   const company = must(await s.db.from("companies").select("name, email").eq("id", s.companyId).maybeSingle());
   const inviter = (await s.db.from("profiles").select("full_name").eq("user_id", s.userId).maybeSingle()).data?.full_name || "Your team";
   const first = to.name?.trim().split(/\s+/)[0];
@@ -93,7 +93,11 @@ export async function sendInvite(s: TeamScope, to: { email: string; name?: strin
   return sendEmail(
     s.env,
     { to: to.email, subject: link ? `Join ${company.name}` : `You now have access to ${company.name}`, ...renderEmail({ companyName: company.name, text }), replyTo: company.email ?? undefined, fromName: company.name },
-    s.companyId,
+    // A set-up link into an owner or admin account goes by the install's own email when it has one,
+    // not the company mailbox: anyone who can read that mailbox's Sent folder could claim the account
+    // first. Without one it still goes from the mailbox (the only way it reliably arrives), and the
+    // link also comes back to the inviter to pass on by hand.
+    givesAdmin && link && emailConfigured(s.env) ? null : s.companyId,
   );
 }
 
@@ -154,7 +158,7 @@ export async function invitePerson(s: TeamScope, body: { email: string; full_nam
 
   // They're on the team now: the safety lock (Settings → Sending) lets their invite through at once.
   forgetTeam(s.companyId);
-  const sent = await sendInvite(s, { email, name: body.full_name }, link);
+  const sent = await sendInvite(s, { email, name: body.full_name }, link, givesAdmin);
   return { user_id: userId, invited: !existing, emailed: sent.sent, reason: sent.sent ? null : sent.reason ?? null, link };
 }
 

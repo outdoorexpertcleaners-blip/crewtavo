@@ -133,9 +133,15 @@ select wft.check((select r.title = 'Gutter question' and r.answers = '{"name": "
   from public.requests r where r.id = (:'sent'::jsonb ->> 'request_id')::uuid), 'what was typed goes on the request, at the client''s property with that first line');
 select wft.check(not (:'sent'::jsonb ->> 'new_property')::boolean, 'no new property for an address the client has');
 
-select public.website_form_request(:'form', 'Carla', null, '+1 540-555-0101', null, '{}', null, 'Call me', '{}', '{}', null) as sent \gset
+select public.website_form_request(:'form', 'Carla Diaz', null, '+1 540-555-0101', null, '{}', null, 'Call me', '{}', '{}', null) as sent \gset
 select wft.check((:'sent'::jsonb ->> 'client_id')::uuid = :'carla', 'the same phone number, written differently, finds Carla too');
 select wft.check((select property_id is null from public.requests where id = (:'sent'::jsonb ->> 'request_id')::uuid), 'no address: no property');
+
+-- 202612140005001_website_form_needs_name.sql: anyone can type someone's phone or email.
+select public.website_form_request(:'form', 'Mallory Diaz', null, '(540) 555-0101', null, '{}', null, 'Not Carla', '{}', '{}', null) as sent \gset
+select wft.check(not (:'sent'::jsonb ->> 'matched')::boolean and (:'sent'::jsonb ->> 'client_id')::uuid <> :'carla',
+  'Carla''s phone with another name: a new lead, not Carla''s record');
+select wft.check((select display_name = 'Carla Diaz' and phone = '(540) 555-0101' from public.clients where id = :'carla'), 'and Carla''s record is left alone');
 
 select public.website_form_request(:'form', null, null, '0044 20 7946 0958', null, '{}', null, 'From London', '{}', '{}', null) as sent \gset
 select wft.check((select c.display_name = '0044 20 7946 0958' from public.requests r join public.clients c on c.id = r.client_id where r.id = (:'sent'::jsonb ->> 'request_id')::uuid),
@@ -145,7 +151,7 @@ select wft.expect_error(format($q$select public.website_form_request(%L, 'Nobody
   'no way to reach them: refused');
 select wft.expect_error($q$select public.website_form_request('00000000-0000-0000-0000-000000000000', 'X', 'x@x.test', null, null, '{}', null, 'hi', '{}', '{}', null)$q$,
   'an unknown form: refused');
-select wft.check((select count(*) = 4 from public.requests where website_form_id = :'form'), 'four requests from the form');
+select wft.check((select count(*) = 5 from public.requests where website_form_id = :'form'), 'five requests from the form');
 commit;
 
 -- ===== Promo codes (20261031000620_website_form_promo.sql) ===================================
@@ -177,10 +183,10 @@ select wft.check(:'sent'::jsonb ->> 'promo_problem' = 'There''s no active code w
 
 select public.website_form_request(p_form => :'form', p_name => 'Ivy New', p_email => 'ivy@new.test', p_promo => 'welcome20') as sent \gset
 select wft.check(:'sent'::jsonb ->> 'promo_code' = 'WELCOME20', 'a new customers'' code works for a new lead');
-select public.website_form_request(p_form => :'form', p_name => 'Carla', p_email => 'carla@home.test', p_promo => 'WELCOME20') as sent \gset
+select public.website_form_request(p_form => :'form', p_name => 'Carla Diaz', p_email => 'carla@home.test', p_promo => 'WELCOME20') as sent \gset
 select wft.check((:'sent'::jsonb ->> 'client_id')::uuid = :'carla' and :'sent'::jsonb ->> 'promo_problem' = 'That code is for new customers, and this client has worked with you before.',
   'and not for a client who''s had work done');
-select public.website_form_request(p_form => :'form', p_name => 'Carla', p_email => 'carla@home.test', p_promo => 'once5') as sent \gset
+select public.website_form_request(p_form => :'form', p_name => 'Carla Diaz', p_email => 'carla@home.test', p_promo => 'once5') as sent \gset
 select wft.check(:'sent'::jsonb ->> 'promo_problem' = 'This client has already used that code.' and :'sent'::jsonb -> 'promo_code' = 'null',
   'a code each client uses once, used already');
 
@@ -189,7 +195,7 @@ select wft.check(:'sent'::jsonb ->> 'promo_code' = 'LONGSPRINGSPECIAL-2026-X', '
 select public.website_form_request(p_form => :'form', p_name => 'Kit New', p_email => 'kit@new.test', p_promo => repeat('Z', 300)) as sent \gset
 select wft.check((select char_length(rejected_promo_code) = 40 and promo_problem is not null from public.requests where id = (:'sent'::jsonb ->> 'request_id')::uuid),
   'anything far too long is cut to 40 characters, and the request is still made');
-select wft.check((select count(*) = 12 from public.requests where website_form_id = :'form'), 'every message became a request, codes or not');
+select wft.check((select count(*) = 13 from public.requests where website_form_id = :'form'), 'every message became a request, codes or not');
 commit;
 
 -- ===== Deleting a form keeps its requests ======================================================

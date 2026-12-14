@@ -743,7 +743,8 @@ account.post("/team/:userId/invite-link", requireUser, requireCompany(ADMINS, "t
   // As with changing their role, only an owner acts for an owner.
   if (member.role === "owner" && role !== "owner") throw new HttpError(403, "Only an owner can do that for another owner.");
   // A link into an account with admin-level access asks for the password, as giving that access does.
-  if (await adminAccess(c.var.db, companyId, member.role, member.role_id)) await confirmAdminGrant(c, await passwordIn(c));
+  const isAdmin = await adminAccess(c.var.db, companyId, member.role, member.role_id);
+  if (isAdmin) await confirmAdminGrant(c, await passwordIn(c));
   const invite = await inviteStatus(c.env, companyId, targetId);
   if (invite.status !== "pending") {
     throw invite.status === "joined"
@@ -753,7 +754,7 @@ account.post("/team/:userId/invite-link", requireUser, requireCompany(ADMINS, "t
 
   const link = await welcomeLink(c.env, appUrl(c), invite.email);
   const profile = (await c.var.db.from("profiles").select("full_name").eq("user_id", targetId).maybeSingle()).data;
-  const sent = await sendInvite(teamScope(c), { email: invite.email, name: profile?.full_name }, link);
+  const sent = await sendInvite(teamScope(c), { email: invite.email, name: profile?.full_name }, link, isAdmin);
   return c.json({ emailed: sent.sent, reason: sent.sent ? null : sent.reason ?? null, link });
 });
 
@@ -789,11 +790,13 @@ account.post("/auth/email-link", async (c) => {
   // several, any of them could have added this person, and whoever runs a mailbox can read the link.
   const only = memberships?.length === 1 ? memberships[0]! : null;
   const onlyCompany = only?.company as unknown as { name: string; email: string | null } | undefined;
-  // Never for an owner or admin, though: anyone who can read the company mailbox (a crew member it's
-  // shared with, whoever set it up) could use the link to take over the account that runs the
-  // business. Theirs goes by the install's own email or Supabase's mailer. A custom role that can't
-  // be read counts as admin, to be safe.
-  const runsCompany = only ? await adminAccess(admin, only.company_id, only.role, only.role_id).catch(() => true) : false;
+  // Not for an owner or admin when the install has its own email, though: anyone who can read the
+  // company mailbox (a crew member it's shared with, whoever set it up) could use the link to take
+  // over the account that runs the business, so theirs goes by the install's own email. Without
+  // one, the company mailbox is still the only way the link reliably arrives (Supabase's hosted
+  // mailer only reaches the project's own team), and an owner locked out of their own business is
+  // worse, so it's used as before. A custom role that can't be read counts as admin, to be safe.
+  const runsCompany = only && emailConfigured(c.env) ? await adminAccess(admin, only.company_id, only.role, only.role_id).catch(() => true) : false;
   // And only while it works: one whose sign-in failed (a changed or revoked app password, a refused
   // Resend key) would just fail again.
   const mailbox = only && !runsCompany ? await loadMailbox(c.env, only.company_id).catch(() => null) : null;

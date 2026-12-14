@@ -123,4 +123,30 @@ describe("starting runs for accepted and declined quotes", () => {
     expect(await startNew(memoryClient(db) as unknown as Db, CO)).toBe(1);
     expect(db.tables.sequence_runs![0]).toMatchObject({ sequence_id: "thanks", subject_id: "q-job", client_id: "c1" });
   });
+
+  it("starts nothing for what happened more than a day ago, so switching a sequence on doesn't reach back", async () => {
+    const old = new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString();
+    const db = memoryDb({
+      sequence_cursors: [{ company_id: CO, last_activity_id: 0 }],
+      sequences: [{ id: "sorry", company_id: CO, enabled: true, brand: null, trigger: "quote.declined" }],
+      quotes: [{ id: "q-old", company_id: CO, client_id: "c1", brand: "washing", lines: [] }, { id: "q-new", company_id: CO, client_id: "c2", brand: "washing", lines: [] }],
+      activity: [{ ...event(1, "quote.lost", "q-old"), created_at: old }, { ...event(2, "quote.lost", "q-new"), created_at: new Date().toISOString() }],
+      sequence_runs: [],
+    });
+    expect(await startNew(memoryClient(db) as unknown as Db, CO)).toBe(1);
+    expect(db.tables.sequence_runs!.map((r) => r.subject_id)).toEqual(["q-new"]);
+    expect(db.tables.sequence_cursors![0]!.last_activity_id).toBe(2);
+  });
+
+  it("doesn't thank a client again when a change order is approved", async () => {
+    const db = memoryDb({
+      sequence_cursors: [{ company_id: CO, last_activity_id: 0 }],
+      sequences: [{ id: "thanks", company_id: CO, enabled: true, brand: null, trigger: "quote.accepted" }],
+      quotes: [{ id: "q-change", company_id: CO, client_id: "c1", brand: "washing", lines: [], change_order_for: "job-1" }],
+      activity: [event(1, "quote.approved", "q-change")],
+      sequence_runs: [],
+    });
+    expect(await startNew(memoryClient(db) as unknown as Db, CO)).toBe(0);
+    expect(db.tables.sequence_runs).toEqual([]);
+  });
 });

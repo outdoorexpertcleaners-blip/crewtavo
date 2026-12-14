@@ -96,8 +96,8 @@ describe("what starts a sequence", () => {
 
   it("every trigger has its words", () => {
     for (const t of SEQUENCE_TRIGGERS) expect(TRIGGER_LABEL[t]).toBeTruthy();
-    expect(TRIGGER_LABEL["quote.accepted"]).toBe("Quote accepted");
-    expect(TRIGGER_LABEL["quote.declined"]).toBe("Quote declined");
+    expect(TRIGGER_LABEL["quote.accepted"]).toBe("A quote is accepted");
+    expect(TRIGGER_LABEL["quote.declined"]).toBe("A quote is declined");
   });
 });
 

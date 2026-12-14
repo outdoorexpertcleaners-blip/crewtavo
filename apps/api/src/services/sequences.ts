@@ -100,6 +100,9 @@ export async function processSequences(env: Env, options: { companyId?: string; 
   return tally;
 }
 
+/** How old something can be and still start a sequence: a day. */
+const STALE_AFTER_MS = 24 * 60 * 60_000;
+
 /** Starts the company's sequences for what happened since its cursor. How many runs started. */
 export async function startNew(admin: Db, companyId: string): Promise<number> {
   const { data: cursor } = await admin.from("sequence_cursors").select("last_activity_id").eq("company_id", companyId).maybeSingle();
@@ -110,15 +113,27 @@ export async function startNew(admin: Db, companyId: string): Promise<number> {
     return 0;
   }
   const { data: events } = await admin
-    .from("activity").select("id, verb, subject_type, subject_id")
+    .from("activity").select("id, verb, subject_type, subject_id, created_at")
     .eq("company_id", companyId).gt("id", cursor.last_activity_id).in("verb", VERBS).order("id").limit(200);
   if (!events?.length) return 0;
   const { data: sequences } = await admin.from("sequences").select("id, brand, trigger").eq("company_id", companyId).eq("enabled", true);
   let started = 0;
+  // Only what happened lately. The cursor only moves while the company has a sequence switched on, so
+  // switching the first one on (or back on) would otherwise reach back to everything since: every quote
+  // declined in the meantime would get a "what could we have done better?" text weeks later.
+  const since = Date.now() - STALE_AFTER_MS;
   for (const event of events) {
+    if (event.created_at && Date.parse(event.created_at) < since) continue;
     const starts = triggersFor(event.verb);
-    const matching = (sequences ?? []).filter((s) => starts.includes(s.trigger as SequenceTrigger));
+    let matching = (sequences ?? []).filter((s) => starts.includes(s.trigger as SequenceTrigger));
     if (!matching.length || !event.subject_id) continue;
+    // A change order being approved isn't the client accepting a new quote: no second "thanks for
+    // choosing us" for it.
+    if (event.subject_type === "quote" && matching.some((s) => s.trigger === "quote.accepted")) {
+      const { data: quote } = await admin.from("quotes").select("change_order_for").eq("company_id", companyId).eq("id", event.subject_id).maybeSingle();
+      if (quote?.change_order_for) matching = matching.filter((s) => s.trigger !== "quote.accepted");
+      if (!matching.length) continue;
+    }
     const who = await subjectOf(admin, companyId, event.subject_type, event.subject_id);
     if (!who) continue;
     for (const s of matching) {

@@ -16,9 +16,12 @@ import type { CrewHoursData } from "./data";
 import styles from "./Glance.module.css";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** "6.5 crew-hours". Core doesn't round, so it's rounded here, once, to a tenth. */
-const hoursText = (hours: number) => {
-  const h = Math.round(hours * 10) / 10;
+/**
+ * "6.5 crew-hours". Core doesn't round, so it's rounded here, once, to a tenth. Rounded down where
+ * there's no rate yet, so 0.97 hours never reads "1 crew-hour" beside "shows from 1 crew-hour on".
+ */
+const hoursText = (hours: number, rounding: (n: number) => number = Math.round) => {
+  const h = rounding(hours * 10) / 10;
   return `${Number.isInteger(h) ? h : h.toFixed(1)} ${h === 1 ? "crew-hour" : "crew-hours"}`;
 };
 /** Some clock time but no rate: under MIN_CREW_HOURS, which core won't divide by. The card says why. */
@@ -33,7 +36,8 @@ export function CrewHoursCard({ brand, today, tz, data, pending, error, retry, i
   const shown = picked ?? weeks?.total ?? null;
   const tallest = weeks ? Math.max(1, ...weeks.days.map((d) => d.revenue)) : 1;
   // To the whole dollar, as it's shown, so a few cents' difference reads "Same as last week", not "▲ $0".
-  const change = weeks && weeks.change !== null ? Math.round(weeks.change) : null;
+  // The difference of the two rates as they're shown, so "$50" against "Last week $50" never reads "▲ $1".
+  const change = weeks && weeks.total.rate !== null && weeks.last.rate !== null ? Math.round(weeks.total.rate) - Math.round(weeks.last.rate) : null;
   return (
     <section className={`${styles.card} ${styles.span12}`} aria-labelledby="glance-crewhours">
       <div className={styles.cardHead}>
@@ -53,7 +57,7 @@ export function CrewHoursCard({ brand, today, tz, data, pending, error, retry, i
               <div className={styles.tileLabel}>{picked ? dayName(picked.day, "long") : "This week, Monday to Sunday"}</div>
               <div className={styles.tileValue}>{rateText(shown.rate)}<span className={styles.perHour}> / crew-hour</span></div>
               <div className={styles.tileSub}>
-                {shown.visits ? `${formatMoney(shown.revenue)} from ${plural(shown.visits, "finished job visit")} · ${hoursText(shown.hours)}` : picked ? "No finished jobs that day" : "No finished jobs yet this week"}
+                {shown.visits ? `${formatMoney(shown.revenue)} from ${plural(shown.visits, "finished job visit")} · ${hoursText(shown.hours, shown.rate === null ? Math.floor : Math.round)}` : picked ? "No finished jobs that day" : "No finished jobs yet this week"}
               </div>
             </div>
             {!picked && (
@@ -75,7 +79,7 @@ export function CrewHoursCard({ brand, today, tz, data, pending, error, retry, i
                 className={styles.dayChip}
                 aria-pressed={day === d.day}
                 data-today={d.day === today || undefined}
-                aria-label={`${dayName(d.day, "long")}: ${d.visits ? `${formatMoney(d.revenue)}, ${hoursText(d.hours)}, ${rateText(d.rate)} a crew-hour` : "no finished jobs"}`}
+                aria-label={`${dayName(d.day, "long")}: ${d.visits ? `${formatMoney(d.revenue)}, ${hoursText(d.hours, d.rate === null ? Math.floor : Math.round)}, ${rateText(d.rate)} a crew-hour` : "no finished jobs"}`}
                 onClick={() => setDay(day === d.day ? null : d.day)}
               >
                 <span className={styles.dayBar} aria-hidden="true"><span style={{ height: `${Math.round((d.revenue / tallest) * 100)}%` }} /></span>

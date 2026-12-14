@@ -433,13 +433,13 @@ describe("sign-in links", () => {
     expect((await emailLink({ status: "connected", companySends: true, env: noServerEmail })).emails).toEqual([{ from: company, link: true }]);
   });
 
-  it("never go out from the company's mailbox to an owner or admin, whoever can read it could take over", async () => {
+  it("go out from the server's email, never the company's mailbox, to an owner or admin when it has one: whoever can read the mailbox could take over", async () => {
     for (const role of ["owner", "admin"]) {
       expect((await emailLink({ status: "connected", companySends: true, role })).emails).toEqual([{ from: server, link: true }]);
-      // Without the server's email, Supabase's mailer sends it, and the mailbox isn't tried.
-      const { emails, calls } = await emailLink({ status: "connected", companySends: true, role, env: noServerEmail });
-      expect(emails).toEqual([]);
-      expect(calls.find((c) => c.url.pathname === "/auth/v1/recover")?.body).toMatchObject({ email: "ana@example.com" });
+      // Without the server's email the mailbox is still the only way it reliably arrives (Supabase's
+      // hosted mailer only reaches the project's team), and a locked-out owner is worse.
+      const { emails } = await emailLink({ status: "connected", companySends: true, role, env: noServerEmail });
+      expect(emails).toEqual([{ from: company, link: true }]);
     }
   });
 
