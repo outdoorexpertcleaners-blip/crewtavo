@@ -324,6 +324,27 @@ describe("an AI phone booking's address", () => {
     await vi.waitFor(() => expect(details()).toContain("Address not found on the map"));
   });
 
+  it("not found with only a street (no town or zip): unknown, and nothing is noted", async () => {
+    await withLeadKey();
+    world.lookUp = async () => "none";
+    expect(await (await send(BOOKING)).json()).toMatchObject({ address_check: "unknown", address_on_file: "1243 Fisker Trace, GA" });
+    expect(details()).not.toContain("not found on the map");
+  });
+
+  it("a whole address in the street line with no commas isn't filled in a second time", async () => {
+    await withLeadKey();
+    world.lookUp = async () => MILTON;
+    const res = await send({ ...BOOKING, street: "1243 Fisker Trace Milton GA 30004", state: undefined });
+    expect(await res.json()).toMatchObject({ address_check: "found", address_on_file: "1243 Fisker Trace Milton GA 30004" });
+    expect(property()).toMatchObject({ lat: 34.13, city: null, region: null, postal_code: null });
+    // Ending with the town and state, no zip: the same.
+    seed();
+    await withLeadKey();
+    world.lookUp = async () => MILTON;
+    const town = await send({ ...BOOKING, street: "1243 Fisker Trace Milton GA", state: undefined });
+    expect(await town.json()).toMatchObject({ address_check: "found", address_on_file: "1243 Fisker Trace Milton GA" });
+  });
+
   it("the map not reachable: unknown, and nothing is noted", async () => {
     await withLeadKey();
     world.lookUp = async () => "failed";

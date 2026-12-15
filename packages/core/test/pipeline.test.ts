@@ -126,4 +126,22 @@ describe("the request a new quote is for", () => {
     expect(onlyOpenRequest([lead], null)).toBe(lead);
     expect(onlyOpenRequest([{ id: "r2", status: "new", property_id: null }], "home")?.id).toBe("r2");
   });
+
+  it("leaves out a request for the other brand", () => {
+    const wash = { id: "w", status: "new", brand: "washing" };
+    const lights = { id: "l", status: "new", brand: "lights" };
+    expect(onlyOpenRequest([wash], null, { brand: "lights" })).toBeNull();
+    expect(onlyOpenRequest([wash, lights], null, { brand: "lights" })).toBe(lights);
+    expect(onlyOpenRequest([wash], null, { brand: null })).toBe(wash);
+    expect(onlyOpenRequest([{ id: "n", status: "new", brand: null }], null, { brand: "lights" })?.id).toBe("n");
+  });
+
+  it("leaves out a request another live quote already answers", () => {
+    const drafted = { id: "r1", status: "new", quotes: [{ id: "q1", status: "draft" }] };
+    expect(onlyOpenRequest([drafted])).toBeNull();
+    expect(onlyOpenRequest([drafted], null, { id: "q1" })).toBe(drafted);
+    expect(onlyOpenRequest([{ id: "r2", status: "new", quotes: [{ id: "q2", status: "lost" }, { id: "q3", status: "archived" }] }])?.id).toBe("r2");
+    const free = { id: "r3", status: "new", quotes: [] };
+    expect(onlyOpenRequest([drafted, free])).toBe(free);
+  });
 });

@@ -37,8 +37,8 @@
  * has its address checked on the map while Zapier waits, because a street misheard on the phone
  * otherwise goes unnoticed until someone drives out. The reply then says, for Zapier to use:
  *   address_check    "found" (the map knows it, and the property now has its spot), "not_found"
- *                    (it doesn't: the request's details say to check the spelling with the
- *                    customer), or "unknown" (no address, or the map didn't answer in time; the
+ *                    (it doesn't, and the property has a town or zip: the request's details say
+ *                    to check the spelling with the customer), or "unknown" (no address, or the map didn't answer in time; the
  *                    lookup then carries on in the background, as for any other lead)
  *   address_on_file  the property's address on one line as saved, with any town, state or zip the
  *                    map filled in; null when the request has no property
@@ -174,11 +174,23 @@ const alreadyIn = (line1: string, value: string) => {
   const comma = line1.indexOf(",");
   return comma >= 0 && words(line1.slice(comma + 1)).includes(words(value));
 };
+/**
+ * A street line with no comma that already carries the rest of the address ("1243 Fisker Trace
+ * Milton GA 30004": the matched zip in it, or ending with the matched town and state): nothing is
+ * filled in, or it would read "… Milton GA 30004, Milton, GA 30004".
+ */
+const wholeAddressIn = (line1: string, matched: { city?: string; region?: string; postal_code?: string }) => {
+  if (line1.includes(",")) return false;
+  const all = words(line1);
+  if (matched.postal_code && all.includes(words(matched.postal_code))) return true;
+  return Boolean(matched.city && matched.region && all.endsWith(words(`${matched.city} ${matched.region}`)));
+};
 
 /**
  * Looks the AI booking's property up on the map, waiting at most ADDRESS_CHECK_MS. Found: its spot is
  * saved, and a town, state or zip it's missing is filled in from what the map matched (an address
- * already stored is never changed). Not found: a line goes on the request's details for the office.
+ * already stored is never changed). Not found: a line goes on the request's details for the office, when the
+ * property has a town or zip; with only a street, the map not knowing it says little, so it's unknown.
  * A property already on the map (a returning client's) isn't asked about again. When the map hasn't
  * answered in time, the same lookup finishes in the background and does the same then.
  */
@@ -195,6 +207,8 @@ async function checkAddress(c: Context<AppEnv>, companyId: string, propertyId: s
   const apply = async (found: AddressLookup): Promise<AddressCheck> => {
     if (found === "failed") return "unknown";
     if (found === "none") {
+      // A street alone (no town or zip) is too little to say the map doesn't know it.
+      if (!property.city?.trim() && !property.postal_code?.trim()) return "unknown";
       await noteOnRequest(admin, requestId, ADDRESS_NOT_FOUND_NOTE);
       return "not_found";
     }
@@ -202,7 +216,7 @@ async function checkAddress(c: Context<AppEnv>, companyId: string, propertyId: s
     const matched = matchedAddressParts(found.formatted);
     const line1 = property.line1 ?? "";
     const fill: { city?: string; region?: string; postal_code?: string } = {};
-    for (const field of ["city", "region", "postal_code"] as const) {
+    if (!wholeAddressIn(line1, matched)) for (const field of ["city", "region", "postal_code"] as const) {
       const value = matched[field];
       if (!property[field] && value && !alreadyIn(line1, value)) fill[field] = value;
     }

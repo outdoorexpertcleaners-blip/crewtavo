@@ -39,18 +39,29 @@ export const OPEN_REQUEST_STATUSES = ["new", "assessment_scheduled", "assessment
 export const isOpenRequest = (r: { status: string }) => (OPEN_REQUEST_STATUSES as readonly string[]).includes(r.status);
 
 /**
- * The request a new quote for this client answers: their only open one. With none there's nothing
- * to answer, and with two or more we can't tell which, so it's null (the office can make the quote
- * from the request itself). Null too when the quote is for one property and that request is for
- * another (a client with a second address): it's a different job. The database does the same when
- * a quote without a request is sent (202612150001001_quotes_claim_open_request.sql).
+ * The request a quote for this client answers: their only open one that's free for it. With none
+ * there's nothing to answer, and with two or more we can't tell which, so it's null (the office can
+ * make the quote from the request itself). A request doesn't count when it's for the other brand
+ * (both say which: a lights quote isn't the answer to a washing lead) or another quote still alive
+ * (not lost or archived) already answers it, like the draft Create quote made. Null too when the
+ * quote is for one property and that request is for another (a client with a second address): it's
+ * a different job. The database does the same when a quote without a request is sent
+ * (202612150002001_quotes_claim_open_request_rules.sql).
  */
-export function onlyOpenRequest<T extends { status: string; property_id?: string | null }>(requests: readonly T[], propertyId: string | null = null): T | null {
-  const open = requests.filter(isOpenRequest);
-  if (open.length !== 1) return null;
-  const only = open[0]!;
+export function onlyOpenRequest<
+  T extends { status: string; property_id?: string | null; brand?: string | null; quotes?: readonly { id?: string; status: string }[] | null },
+>(requests: readonly T[], propertyId: string | null = null, quote: { brand?: string | null; id?: string | null } = {}): T | null {
+  const free = requests.filter(
+    (r) =>
+      isOpenRequest(r) &&
+      !(r.brand && quote.brand && r.brand !== quote.brand) &&
+      !(r.quotes ?? []).some((q) => q.id !== quote.id && !DEAD_QUOTE_STATUSES.includes(q.status)),
+  );
+  if (free.length !== 1) return null;
+  const only = free[0]!;
   return propertyId && only.property_id && only.property_id !== propertyId ? null : only;
 }
+const DEAD_QUOTE_STATUSES = ["lost", "archived"];
 
 /**
  * Where a request sits, or null when it's not on the board as a lead: it has a quote (the quote

@@ -1,8 +1,10 @@
--- Database tests for 202612150001001_quotes_claim_open_request.sql: a quote made with "New quote"
+-- Database tests for 202612150001001_quotes_claim_open_request.sql (rules from
+-- 202612150002001_quotes_claim_open_request_rules.sql): a quote made with "New quote"
 -- (no request) takes on its client's one open request when it stops being a draft, so that lead
 -- leaves Inbound Lead on the sales board. Sent → the request is Quoted; made straight into a job →
 -- Converted. Two open requests, a change order, a template, a quote brought in from another system
--- or anything done while an import runs leave the requests as they are.
+-- or anything done while an import runs leave the requests as they are. A request for the other
+-- brand, or one another live quote already answers, doesn't count.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -131,6 +133,36 @@ insert into public.requests (company_id, client_id, title) values (:'co', :'hal'
 insert into public.quotes (company_id, client_id, request_id, title) values (:'co', :'hal', :'hal_own', 'Driveway') returning id as hal_q \gset
 update public.quotes set status = 'sent', sent_at = now() where id = :'hal_q';
 select tqr.check(tqr.request_of(:'hal_q') = :'hal_own'::uuid and tqr.status(:'hal_open') = 'new', 'a quote made from a request keeps it, and the client''s other open request stays open');
+
+-- ===== A request for the other brand isn't this quote's =====
+insert into public.clients (company_id, display_name) values (:'co', 'Lou Lights') returning id as lou \gset
+insert into public.requests (company_id, client_id, title, brand) values (:'co', :'lou', 'House wash', 'washing') returning id as lou_req \gset
+insert into public.quotes (company_id, client_id, title, brand) values (:'co', :'lou', 'Christmas lights', 'lights') returning id as lou_q \gset
+update public.quotes set status = 'sent', sent_at = now() where id = :'lou_q';
+select tqr.check(tqr.request_of(:'lou_q') is null and tqr.status(:'lou_req') = 'new', 'a lights quote leaves a washing request alone');
+-- With one request per brand, the one of the quote's brand is the only one that counts.
+insert into public.clients (company_id, display_name) values (:'co', 'Mo Bothbrands') returning id as mo \gset
+insert into public.requests (company_id, client_id, title, brand) values (:'co', :'mo', 'House wash', 'washing') returning id as mo_wash \gset
+insert into public.requests (company_id, client_id, title, brand) values (:'co', :'mo', 'Roofline lights', 'lights') returning id as mo_lights \gset
+insert into public.quotes (company_id, client_id, title, brand) values (:'co', :'mo', 'Roofline lights', 'lights') returning id as mo_q \gset
+update public.quotes set status = 'sent', sent_at = now() where id = :'mo_q';
+select tqr.check(tqr.request_of(:'mo_q') = :'mo_lights'::uuid and tqr.status(:'mo_lights') = 'quoted' and tqr.status(:'mo_wash') = 'new',
+  'with a washing and a lights request, a lights quote takes the lights one');
+-- A brand left blank on either side rules nothing out.
+insert into public.clients (company_id, display_name) values (:'co', 'Nell Nobrand') returning id as nell \gset
+insert into public.requests (company_id, client_id, title, brand) values (:'co', :'nell', 'Driveway', 'washing') returning id as nell_req \gset
+insert into public.quotes (company_id, client_id, title) values (:'co', :'nell', 'Driveway') returning id as nell_q \gset
+update public.quotes set status = 'sent', sent_at = now() where id = :'nell_q';
+select tqr.check(tqr.request_of(:'nell_q') = :'nell_req'::uuid and tqr.status(:'nell_req') = 'quoted', 'a quote with no brand set still takes the request');
+
+-- ===== A request another quote already answers isn't free =====
+insert into public.clients (company_id, display_name) values (:'co', 'Otto Autodraft') returning id as otto \gset
+insert into public.requests (company_id, client_id, title) values (:'co', :'otto', 'Patio') returning id as otto_req \gset
+insert into public.quotes (company_id, client_id, request_id, title) values (:'co', :'otto', :'otto_req', 'Patio (draft)') returning id as otto_draft \gset
+insert into public.quotes (company_id, client_id, title) values (:'co', :'otto', 'Patio') returning id as otto_q \gset
+update public.quotes set status = 'sent', sent_at = now() where id = :'otto_q';
+select tqr.check(tqr.request_of(:'otto_q') is null and tqr.request_of(:'otto_draft') = :'otto_req'::uuid and tqr.status(:'otto_req') = 'new',
+  'a request with its own draft quote is left to that draft');
 
 -- ===== Only from a draft =====
 insert into public.clients (company_id, display_name) values (:'co', 'Ivy Later') returning id as ivy \gset
