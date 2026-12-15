@@ -510,8 +510,8 @@ export function visitWords(
 
 /**
  * A job's services for its visit's confirmation: {{services}}, one line each, "• House Washing -
- * its description" (the description's own line breaks kept, blank lines dropped so each service
- * stays one block of the email), and {{service_names}}, "House Washing, Window Cleaning" for a text.
+ * its description" (the description's own line breaks kept, its bullets made "-", blank lines
+ * dropped so each service stays one block of the email), and {{service_names}}, "House Washing, Window Cleaning" for a text.
  * A discount (a line taking money off) isn't a service. With none (an assessment, a job with no
  * lines), both are the visit's title. Plain text: the email escapes it like the rest of the message.
  */
@@ -521,9 +521,18 @@ export function visitServices(
 ): { services: string; service_names: string } {
   const work = lines.filter((l) => l.name.trim() && !(Number(l.unit_price ?? 0) < 0));
   if (!work.length) return { services: title ? `• ${title}` : "", service_names: title };
-  const about = (d: string | null | undefined) => (d ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join("\n");
+  // A description's own bullets (the price list's Christmas packages start lines with "•") become
+  // "-", so only a service starts with "•" and its details don't read as more services.
+  const about = (d: string | null | undefined) =>
+    (d ?? "").split(/\r?\n/).map((l) => l.trim().replace(/^[•●▪*]\s*/, "- ")).filter((l) => l && l !== "-").join("\n");
   return {
-    services: work.map((l) => [`• ${l.name.trim()}`, about(l.description)].filter(Boolean).join(" - ")).join("\n"),
+    // A description that starts with a bullet goes under the name ("• Roofline\n- Warm white C9s"), not "Roofline - - Warm".
+    services: work
+      .map((l) => {
+        const details = about(l.description);
+        return `• ${l.name.trim()}${!details ? "" : details.startsWith("- ") ? `\n${details}` : ` - ${details}`}`;
+      })
+      .join("\n"),
     service_names: work.map((l) => l.name.trim()).join(", "),
   };
 }

@@ -88,6 +88,13 @@ describe("the job's services", () => {
     expect(services).not.toMatch(/\n\s*\n/);
   });
 
+  it("turns a description's own bullets into dashes, so they don't read as more services", () => {
+    const roofline = { name: "Basic Roofline Package", description: "• Roofline & gutter lighting.\n• Includes timers, clips and takedown." };
+    expect(visitServices([roofline, { name: "Wreaths" }], "Job").services).toBe(
+      "• Basic Roofline Package\n- Roofline & gutter lighting.\n- Includes timers, clips and takedown.\n• Wreaths",
+    );
+  });
+
   it("leaves out a discount", () => {
     const lines = [{ name: "Driveway Cleaning", unit_price: 150 }, { name: "Promo: WINTER", description: "10% off", unit_price: -15 }];
     expect(visitServices(lines, "Job").service_names).toBe("Driveway Cleaning");
