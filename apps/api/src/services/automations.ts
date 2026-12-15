@@ -44,6 +44,8 @@ import {
   type SubjectKind,
   type Role,
   type TemplateVars,
+  visitServices,
+  visitWords,
 } from "@crewtavo/core";
 import { daysSinceVisit, type AutomatedCampaign } from "@crewtavo/core/campaigns";
 import { hidesExactPrice } from "@crewtavo/core/estimates";
@@ -360,7 +362,9 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
     case "visit": {
       const { data } = await admin
         .from("visits")
-        .select("title, kind, status, scheduled_on, starts_at, eta_at, job_id, property_id, property:properties(line1, city, region, client_id), job:jobs(client_id, kind, source_id), request:requests(client_id)")
+        .select(
+          "title, kind, status, scheduled_on, starts_at, ends_at, eta_at, job_id, property_id, property:properties(line1, city, region, client_id), job:jobs(client_id, kind, source_id, lines:job_line_items(name, description, unit_price, sort)), request:requests(client_id)",
+        )
         .eq("company_id", companyId)
         .eq("id", subjectId)
         .maybeSingle();
@@ -377,13 +381,14 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
         propertyId = place?.data ? gone.property_id : null;
         jobId = job?.data?.id ?? null;
         facts = { status: "cancelled", kind: gone.kind, job_kind: job?.data?.kind ?? null };
-        vars = { title: gone.title, address: addressOf(place?.data ?? null), date: "", time: "", eta: "", eta_there: "" };
+        vars = { title: gone.title, address: addressOf(place?.data ?? null), date: "", time: "", eta: "", eta_there: "", ...visitWords({}, co.timezone || "UTC"), ...visitServices([], gone.title) };
         label = gone.title;
         appPath = jobId ? `/jobs/${jobId}` : "/schedule";
         visit = { status: "cancelled", scheduled_on: null, starts_at: null, gone: true };
         break;
       }
-      const rel = data as unknown as { job: { client_id: string; kind: string; source_id?: string | null } | null; request: { client_id: string } | null; property: (Property & { client_id: string }) | null };
+      type Line = { name: string; description: string | null; unit_price: number | string | null; sort: number | null };
+      const rel = data as unknown as { job: { client_id: string; kind: string; source_id?: string | null; lines?: Line[] } | null; request: { client_id: string } | null; property: (Property & { client_id: string }) | null };
       imported = Boolean(rel.job?.source_id?.startsWith("cf:"));
       clientId = rel.job?.client_id ?? rel.request?.client_id ?? rel.property?.client_id ?? null;
       propertyId = data.property_id;
@@ -395,6 +400,9 @@ export async function loadContext(admin: Db, companyId: string, subjectType: str
         ...visitWhen(data.starts_at, data.scheduled_on, co.timezone || "UTC", arrivalWindowMin(co.settings)),
         eta: etaWords(data.eta_at),
         eta_there: etaWords(data.eta_at, Date.now(), "there"),
+        // Customer Factor's scheduling confirmation: {{time_range}}, {{date_long}}, {{services}} and the rest (core visitWords, visitServices).
+        ...visitWords(data, co.timezone || "UTC"),
+        ...visitServices([...(rel.job?.lines ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)), data.title),
       };
       visit = { status: data.status, scheduled_on: data.scheduled_on, starts_at: data.starts_at };
       label = data.title;
@@ -540,7 +548,10 @@ export async function withEvent(admin: Db, ctx: RunContext, trigger: string, act
   if (trigger === "visit.rescheduled" || trigger === "visit.cancelled") {
     const was = { scheduled_on: event.was_scheduled_on ? text(event.was_scheduled_on) : null, starts_at: event.was_starts_at ? text(event.was_starts_at) : null };
     const when = visitWhen(was.starts_at, was.scheduled_on, ctx.company.timezone || "UTC", arrivalWindowMin(ctx.company.settings));
-    return { ...ctx, was, vars: trigger === "visit.cancelled" ? { ...ctx.vars, ...when } : { ...ctx.vars, old: when } };
+    // Cancelled, the day it had is the one the client knew, in Customer Factor's words too ({{date_long}}
+    // and the rest; the event keeps no end time, so the time is just when it was to start).
+    const words = visitWords(was, ctx.company.timezone || "UTC");
+    return { ...ctx, was, vars: trigger === "visit.cancelled" ? { ...ctx.vars, ...when, ...words } : { ...ctx.vars, old: when } };
   }
   return {
     ...ctx,

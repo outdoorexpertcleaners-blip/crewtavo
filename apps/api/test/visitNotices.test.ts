@@ -275,3 +275,66 @@ describe("the day-before reminder", () => {
     expect(emailed()[0]!.text).toContain("12 Oak St, Radford, VA on Thursday, October 29 at 9:00 AM.");
   });
 });
+
+describe("the scheduling confirmation, in Customer Factor's words", () => {
+  // A job visit Thursday, October 29, 9am to 1pm in New York, with two services and a discount.
+  const booked = visit({
+    ends_at: "2026-10-29T17:00:00Z",
+    job: {
+      client_id: ANA_ID, kind: "one_off",
+      lines: [
+        { name: "Window Cleaning", description: null, unit_price: 200, sort: 2 },
+        { name: "House Washing", description: "Soft wash the siding.\n\nRinse <all> windows & screens.", unit_price: 450, sort: 1 },
+        { name: "Promo", description: "10% off", unit_price: -65, sort: 3 },
+      ],
+    },
+  });
+  const confirmation = rule("visit.scheduled", {
+    conditions: [{ field: "kind", op: "equals", value: "job" }],
+    actions: [
+      { type: "send_email", subject: "Appointment Confirmation – Outdoor Expert Services", body: "Hi {{client.first_name}},\n\nDate & Time: {{time_range}} {{date_long}}:\n{{services}}\n\nWe look forward to serving you on {{date_ordinal}}." },
+      { type: "send_sms", body: "Hi {{client.first_name}}, confirming your {{service_names}} on {{date_ordinal}}{{time_between}}." },
+    ],
+  });
+
+  it("knows the visit's time range, dates and the job's services", async () => {
+    world("visit.scheduled", { visits: [booked] });
+    const ctx = (await loadContext(adminClient(env), CO, "visit", VISIT))!;
+    expect(ctx.vars).toMatchObject({
+      time_range: "9:00am to 1:00pm",
+      time_between: " between 9:00am and 1:00pm",
+      date_long: "Thursday, October 29, 2026",
+      date_ordinal: "Thursday, October 29th",
+      services: "• House Washing - Soft wash the siding.\nRinse <all> windows & screens.\n• Window Cleaning",
+      service_names: "House Washing, Window Cleaning",
+    });
+  });
+
+  it("emails and texts a job visit's client, the markup in a description escaped", async () => {
+    const calls = world("visit.scheduled", { visits: [booked], automation_rules: [confirmation] });
+    expect(await executeRun(env, adminClient(env), run(), env.APP_URL!)).toBe("done");
+    const [email] = sendEmail.mock.calls.map(([, message]) => message as unknown as { subject: string; text: string; html: string });
+    expect(email!.subject).toBe("Appointment Confirmation – Outdoor Expert Services");
+    expect(email!.text).toContain("Date & Time: 9:00am to 1:00pm Thursday, October 29, 2026:\n• House Washing - Soft wash the siding.\nRinse <all> windows & screens.\n• Window Cleaning");
+    expect(email!.text).toContain("serving you on Thursday, October 29th.");
+    expect(email!.html).toContain("• House Washing - Soft wash the siding.<br>Rinse &lt;all&gt; windows &amp; screens.<br>• Window Cleaning");
+    expect(email!.html).not.toContain("<all>");
+    const text = sendSms.mock.calls.map(([, message]) => message.body)[0];
+    expect(text).toContain("Hi Ana, confirming your House Washing, Window Cleaning on Thursday, October 29th between 9:00am and 1:00pm.");
+    expect(finished(calls)[0]).toMatchObject({ p_status: "done" });
+  });
+
+  it("leaves an assessment to the estimate rule", async () => {
+    const calls = world("visit.scheduled", { visits: [visit({ kind: "assessment", job_id: null, job: null })], automation_rules: [confirmation] });
+    expect(await executeRun(env, adminClient(env), run(), env.APP_URL!)).toBe("skipped");
+    expect(finished(calls)[0]).toMatchObject({ p_status: "skipped" });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
+  it("says when a cancelled visit was to be, in the same words", async () => {
+    world("visit.cancelled", { visits: [visit({ status: "unscheduled", scheduled_on: null, starts_at: null })], activity: [event("visit.cancelled", { was_scheduled_on: "2026-10-28", was_starts_at: "2026-10-28T18:30:00Z", title: "Fall cleanup" })] });
+    const ctx = await withEvent(adminClient(env), (await loadContext(adminClient(env), CO, "visit", VISIT))!, "visit.cancelled", 5);
+    expect(ctx.vars).toMatchObject({ date_long: "Wednesday, October 28, 2026", date_ordinal: "Wednesday, October 28th", time_range: "2:30pm", time_between: " at 2:30pm" });
+  });
+});

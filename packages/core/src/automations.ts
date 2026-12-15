@@ -451,7 +451,91 @@ export const TEMPLATE_VARIABLES: Array<{ token: string; label: string; subjects:
   // The same time worded to follow "I'm on my way": " and should be there in about 20 minutes", or nothing.
   { token: "eta_there", label: "Arrival time (“should be there”)", subjects: ["visit"] },
   { token: "address", label: "Address", subjects: ["visit", "request", "quote", "job"] },
+  // Customer Factor's scheduling confirmation, word for word (visitWords, visitServices):
+  // "8:00am to 12:00pm" from the visit's start and end; just "8:00am" with no end; empty for an anytime visit.
+  { token: "time_range", label: "Time range (“8:00am to 12:00pm”)", subjects: ["visit"] },
+  // For a text: " between 8:00am and 12:00pm", " at 8:00am" with no end, nothing for an anytime visit.
+  // It starts with its own space, as {{time}} does, so "on {{date_ordinal}}{{time_between}}." reads right either way.
+  { token: "time_between", label: "Time (“between 8:00am and 12:00pm”)", subjects: ["visit"] },
+  // "Tuesday, December 16, 2026"
+  { token: "date_long", label: "Date with the year (“Tuesday, December 16, 2026”)", subjects: ["visit"] },
+  // "Tuesday, December 16th"
+  { token: "date_ordinal", label: "Date (“Tuesday, December 16th”)", subjects: ["visit"] },
+  // The job's services, one a line: "• House Washing - its description". The visit's title for a visit with none.
+  { token: "services", label: "Services, with descriptions (a list)", subjects: ["visit"] },
+  // "House Washing, Window Cleaning": the same services by name, for a text.
+  { token: "service_names", label: "Service names (“House Washing, Window Cleaning”)", subjects: ["visit"] },
 ];
+
+/** A clock time as Customer Factor wrote it: "8:00am", "12:30pm", in the business's time zone. */
+export function clockTime(at: string | number | Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZone }).formatToParts(new Date(at));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("hour")}:${part("minute")}${part("dayPeriod").toLowerCase()}`;
+}
+
+/**
+ * "16th", "1st", "22nd": a day of the month. As marketing.ts ordinal, which can't be imported here:
+ * marketing.ts imports this file and uses it as it loads.
+ */
+const dayOrdinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
+
+/**
+ * A visit's day and time in Customer Factor's words, for its scheduling confirmation:
+ * {{date_long}} "Tuesday, December 16, 2026", {{date_ordinal}} "Tuesday, December 16th",
+ * {{time_range}} "8:00am to 12:00pm" and {{time_between}} " between 8:00am and 12:00pm". With no end
+ * time the time is just its start ("8:00am", " at 8:00am"); an anytime visit (a day, no start) has
+ * no time at all, and a visit with no day has nothing. The day is the business's (time zone) for a
+ * timed visit, and the one on the schedule for an anytime visit.
+ */
+export function visitWords(
+  visit: { starts_at?: string | null; ends_at?: string | null; scheduled_on?: string | null },
+  timeZone: string,
+): { date_long: string; date_ordinal: string; time_range: string; time_between: string } {
+  const at = visit.starts_at ?? (visit.scheduled_on ? `${visit.scheduled_on}T12:00:00Z` : null);
+  if (!at) return { date_long: "", date_ordinal: "", time_range: "", time_between: "" };
+  const zone = visit.starts_at ? timeZone : "UTC";
+  const parts = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: zone }).formatToParts(new Date(at));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const day = `${part("weekday")}, ${part("month")} `;
+  const start = visit.starts_at ? clockTime(visit.starts_at, timeZone) : "";
+  const end = visit.starts_at && visit.ends_at ? clockTime(visit.ends_at, timeZone) : "";
+  return {
+    date_long: `${day}${part("day")}, ${part("year")}`,
+    date_ordinal: `${day}${dayOrdinal(Number(part("day")))}`,
+    time_range: start && end ? `${start} to ${end}` : start,
+    time_between: start && end ? ` between ${start} and ${end}` : start ? ` at ${start}` : "",
+  };
+}
+
+/**
+ * A job's services for its visit's confirmation: {{services}}, one line each, "• House Washing -
+ * its description" (the description's own line breaks kept, its bullets made "-", blank lines
+ * dropped so each service stays one block of the email), and {{service_names}}, "House Washing, Window Cleaning" for a text.
+ * A discount (a line taking money off) isn't a service. With none (an assessment, a job with no
+ * lines), both are the visit's title. Plain text: the email escapes it like the rest of the message.
+ */
+export function visitServices(
+  lines: ReadonlyArray<{ name: string; description?: string | null; unit_price?: number | string | null }>,
+  title: string,
+): { services: string; service_names: string } {
+  const work = lines.filter((l) => l.name.trim() && !(Number(l.unit_price ?? 0) < 0));
+  if (!work.length) return { services: title ? `• ${title}` : "", service_names: title };
+  // A description's own bullets (the price list's Christmas packages start lines with "•") become
+  // "-", so only a service starts with "•" and its details don't read as more services.
+  const about = (d: string | null | undefined) =>
+    (d ?? "").split(/\r?\n/).map((l) => l.trim().replace(/^[•●▪*]\s*/, "- ")).filter((l) => l && l !== "-").join("\n");
+  return {
+    // A description that starts with a bullet goes under the name ("• Roofline\n- Warm white C9s"), not "Roofline - - Warm".
+    services: work
+      .map((l) => {
+        const details = about(l.description);
+        return `• ${l.name.trim()}${!details ? "" : details.startsWith("- ") ? `\n${details}` : ` - ${details}`}`;
+      })
+      .join("\n"),
+    service_names: work.map((l) => l.name.trim()).join(", "),
+  };
+}
 
 /**
  * The {{eta}} words, to follow "on the way to {{address}} now": " and should arrive in about 20
