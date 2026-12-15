@@ -17,6 +17,9 @@
  *     quotes sent since June 1, 2026 (and never more than a year back): the hundreds of old Customer
  *     Factor estimates nobody answered aren't follow-ups any more.
  *   * Money owed: invoices still unpaid (deposits included), with how many days late each one is.
+ *   * Accepted: quotes clients said yes to that still need the office: not made into a job yet, or
+ *     made into one with no visit booked. Newest first. The approved estimates brought in from
+ *     Customer Factor and GoHighLevel are history and never show, unless approved in the app since.
  *   * Today's schedule: today's visits, a column per crew, and the estimate appointments from the
  *     calendars connected in Settings → Calendars (Google Calendar).
  * Every date is the company's own day (YYYY-MM-DD in its time zone), never the computer's.
@@ -563,10 +566,106 @@ export function bookedValue(visits: ReadonlyArray<Pick<ScheduleVisit, "day" | "s
   return { count, value: round(value) };
 }
 
+/* ------------------------------------------------------------ Accepted quotes */
+
+/**
+ * What a quote brought in from Customer Factor or GoHighLevel has as its source_id: "cf:…" (a CF
+ * estimate) or "ghl:…" (a GHL deal). The same two the Client Hub and Needs attention leave out.
+ */
+export const IMPORTED_QUOTE_PREFIXES = ["cf:", "ghl:"] as const;
+export const isImportedQuote = (sourceId: string | null | undefined): boolean => IMPORTED_QUOTE_PREFIXES.some((p) => Boolean(sourceId?.startsWith(p)));
+
+/**
+ * Whether the deposit asked for with a quote has come in:
+ *   * paid: its deposit invoice is paid in full;
+ *   * part: some of it is paid;
+ *   * unpaid: a deposit was asked for (an invoice for it, or a deposit amount on the quote) and none of it is in;
+ *   * none: no deposit asked for (or its invoice was voided or written off, and the quote asks for none).
+ */
+export type DepositState = "paid" | "part" | "unpaid" | "none";
+
+export function depositState(invoice: { status: string; total: number; balance_due: number } | null | undefined, depositAmount: number): DepositState {
+  if (invoice && invoice.status !== "void" && invoice.status !== "written_off") {
+    if (invoice.status === "paid") return "paid";
+    if (invoice.status === "draft") return "unpaid";
+    if (invoice.total > 0 && invoice.balance_due <= 0) return "paid";
+    return invoice.balance_due < invoice.total ? "part" : "unpaid";
+  }
+  return depositAmount > 0 ? "unpaid" : "none";
+}
+
+/** A quote the client said yes to, as the home page's Accepted card reads it (glance/data.ts loadAccepted). */
+export interface AcceptedQuote {
+  id: string;
+  number: number | null;
+  title: string;
+  client: string;
+  clientId: string | null;
+  /** Its total: what was agreed to. */
+  value: number;
+  brand: Brand;
+  /** approved, or converted (made into a job). */
+  status: string;
+  /** When it was approved (else when it was made into a job). */
+  acceptedAt: string;
+  sourceId: string | null;
+  /**
+   * Approved in this app: by the client in the Client Hub, or with Mark approved (either keeps an
+   * approval record on the quote). The Customer Factor import brings none, so an imported quote only
+   * counts when it was approved here after the import.
+   */
+  signedInApp: boolean;
+  /** A change order: it joins a job that's already there, so there's nothing to convert or schedule. */
+  changeOrder: boolean;
+  /** The job made from it (a converted quote): whether that job is still open and has a visit booked. */
+  job: { id: string; number: number | null; open: boolean; scheduled: boolean } | null;
+  deposit: DepositState;
+}
+
+/** What's left to do with an accepted quote: make it a job, book the job, or nothing (it's off the card). */
+export type AcceptedNext = "convert" | "schedule";
+
+export function acceptedNext(q: Pick<AcceptedQuote, "status" | "sourceId" | "signedInApp" | "changeOrder" | "job">): AcceptedNext | null {
+  // The 767 approved Customer Factor estimates (and GHL's won deals) are history: their jobs live in CF.
+  if (isImportedQuote(q.sourceId) && !q.signedInApp) return null;
+  if (q.changeOrder) return null;
+  if (q.status === "approved") return "convert";
+  if (q.status === "converted" && q.job && q.job.open && !q.job.scheduled) return "schedule";
+  return null;
+}
+
+/**
+ * The Accepted card: quotes clients have said yes to that still need the office, for the brand.
+ * Approved and not yet a job ("Convert to job"), or made into a job that has no visit booked yet
+ * ("Schedule"). Newest first; `top` of them, with how many there are in all and what they're worth.
+ */
+export function acceptedQuotes<Q extends AcceptedQuote>(quotes: readonly Q[], brand: BrandChoice, top = 8) {
+  const rows: Array<Q & { next: AcceptedNext }> = [];
+  for (const q of quotes) {
+    const next = acceptedNext(q);
+    if (next && inBrand(q.brand, brand)) rows.push({ ...q, next });
+  }
+  rows.sort((a, b) => Date.parse(b.acceptedAt) - Date.parse(a.acceptedAt) || a.id.localeCompare(b.id));
+  return {
+    count: rows.length,
+    value: round(rows.reduce((s, r) => s + r.value, 0)),
+    toConvert: rows.filter((r) => r.next === "convert").length,
+    toSchedule: rows.filter((r) => r.next === "schedule").length,
+    rows: rows.slice(0, top),
+  };
+}
+
+/** "Accepted today", "Accepted yesterday", "Accepted 3 days ago": the company's days. */
+export function acceptedWhen(acceptedAt: string, today: string, tz: string): string {
+  const days = Math.max(0, daysFrom(localDate(new Date(acceptedAt), tz), today));
+  return days === 0 ? "Accepted today" : days === 1 ? "Accepted yesterday" : `Accepted ${days} days ago`;
+}
+
 /* ------------------------------------------------------------ The person's layout */
 
 export const HOME_CARDS = [
   { key: "today", label: "Today" },
+  { key: "accepted", label: "Accepted" },
   { key: "schedule", label: "Today's schedule" },
   { key: "kpis", label: "Sales numbers" },
   { key: "month", label: "This month" },

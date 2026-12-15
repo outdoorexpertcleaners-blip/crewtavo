@@ -42,8 +42,8 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
 }));
 
 const { HomePage } = await import("../src/features/home/HomePage");
-const { cardSpan, CustomizeList, GlancePage, greeting } = await import("../src/features/home/glance/GlancePage");
-const { glanceAccess, homeKey, isShownCalendar, resetPrefs, safeLink, savePrefs, seesGlance } = await import("../src/features/home/glance/data");
+const { AcceptedCard, Attention, cardSpan, CustomizeList, GlancePage, greeting } = await import("../src/features/home/glance/GlancePage");
+const { ACCEPTED_FILTER, glanceAccess, homeKey, isShownCalendar, resetPrefs, safeLink, savePrefs, seesGlance } = await import("../src/features/home/glance/data");
 const { goalMonths, monthFromInput, monthLabel, spendSources } = await import("../src/features/settings/salesTargets");
 const { CrewHoursCard } = await import("../src/features/home/glance/CrewHoursCard");
 const { creditChoices, crewKey, earnedChoice, eligibleGuess, LogReviewDialog, ReviewsCard } = await import("../src/features/home/glance/ReviewsCard");
@@ -52,6 +52,7 @@ const { bonusFromInput } = await import("../src/features/settings/ReviewBonusSet
 type Data = typeof import("../src/features/home/glance/data");
 type SalesData = Awaited<ReturnType<Data["loadSales"]>>;
 type ScheduleData = Awaited<ReturnType<Data["loadSchedule"]>>;
+type AcceptedData = Awaited<ReturnType<Data["loadAccepted"]>>;
 
 const today = todayIn(TZ);
 const at = (time: string, day = today) => new Date(`${day}T${time}:00-05:00`).toISOString();
@@ -66,7 +67,7 @@ const emptySchedule: ScheduleData = { visits: [], events: [], calendarConnected:
 const emptySales: SalesData = { quotes: [], wins: [], leads: [], newToday: [], contacts: new Map() };
 const emptyHistory = { rebook: { washing: 0, lights: 0 }, firstJob: new Map<string, string>() };
 
-function render(element: ReactElement, data: { schedule?: ScheduleData; sales?: SalesData } = {}) {
+function render(element: ReactElement, data: { schedule?: ScheduleData; sales?: SalesData; accepted?: AcceptedData; dashboard?: Dashboard } = {}) {
   const client = new QueryClient();
   client.setQueryData(homeKey(COMPANY, "layout", ""), { layout: DEFAULT_LAYOUT, brand: "both" });
   client.setQueryData(homeKey(COMPANY, "schedule", today), data.schedule ?? emptySchedule);
@@ -76,7 +77,8 @@ function render(element: ReactElement, data: { schedule?: ScheduleData; sales?: 
   client.setQueryData(homeKey(COMPANY, "history", today), emptyHistory);
   client.setQueryData(homeKey(COMPANY, "crewhours", today), { visits: [], jobs: [], entries: [] });
   client.setQueryData(homeKey(COMPANY, "reviews", today), { reviews: [], team: [] });
-  client.setQueryData(["dashboard", COMPANY], EMPTY_DASHBOARD);
+  client.setQueryData(homeKey(COMPANY, "accepted", today), data.accepted ?? []);
+  client.setQueryData(["dashboard", COMPANY], data.dashboard ?? EMPTY_DASHBOARD);
   return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, element)));
 }
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
@@ -131,7 +133,7 @@ describe("the home page", () => {
   it("shows the owner an honest empty glance before there's any data, with no weather anywhere", () => {
     const html = text(render(createElement(HomePage)));
     expect(html).toMatch(/Good (morning|afternoon|evening), Will/);
-    for (const words of ["Both", "Christmas Lights", "Pressure Washing", "Customize", "New leads today", "Not contacted", "Everyone reached", "Estimates to send", "Jobs today", "Nothing booked", "Collected today", "Money owed", "Nothing on the schedule today", "Tomorrow: 0 jobs, 0 estimates", "Connect Google Calendar", "Sold this month", "Set a goal", "Close rate, last 30 days", "Average ticket, last 30 days", "Cost per customer, this month", "Add this month's ad spend", "This month · Christmas Lights", "This month · Pressure Washing", "Follow-ups", "No quotes waiting", "Never priced: 0", "Nobody owes you anything", "Revenue per crew-hour", "Fills in once the crew clocks in on jobs in the app", "Weekly reviews", "This week: 0 reviews", "Log a review", "Bonus this week ($10 a review)"]) {
+    for (const words of ["Both", "Christmas Lights", "Pressure Washing", "Customize", "New leads today", "Not contacted", "Everyone reached", "Estimates to send", "Jobs today", "Nothing booked", "Collected today", "Money owed", "Nothing on the schedule today", "Tomorrow: 0 jobs, 0 estimates", "Connect Google Calendar", "Sold this month", "Set a goal", "Close rate, last 30 days", "Average ticket, last 30 days", "Cost per customer, this month", "Add this month's ad spend", "This month · Christmas Lights", "This month · Pressure Washing", "Follow-ups", "No quotes waiting", "Never priced: 0", "Nobody owes you anything", "Revenue per crew-hour", "Fills in once the crew clocks in on jobs in the app", "Weekly reviews", "This week: 0 reviews", "Log a review", "Bonus this week ($10 a review)", "Accepted", "No accepted quotes waiting."]) {
       expect(html).toContain(words);
     }
     expect(html).not.toMatch(/weather/i);
@@ -276,6 +278,73 @@ describe("the home page", () => {
   });
 });
 
+describe("the Accepted card", () => {
+  type Row = AcceptedData[number];
+  const row = (over: Partial<Row>): Row => ({
+    id: "q1", number: 101, title: "House wash", client: "Jane Doe", clientId: "c1", value: 450, brand: "washing", status: "approved",
+    acceptedAt: at("09:00"), sourceId: null, signedInApp: true, changeOrder: false, job: null, deposit: "none", ...over,
+  });
+  const card = (data: AcceptedData | undefined, brand: "both" | "lights" | "washing" = "both", extra: { pending?: boolean; error?: unknown } = {}) =>
+    renderToStaticMarkup(createElement(MemoryRouter, null, createElement(AcceptedCard, { brand, today, tz: TZ, data, ...extra })));
+
+  it("is on the owner's and office's home, right after Today, and not for someone without quotes", () => {
+    const owner = text(render(createElement(GlancePage)));
+    expect(owner.indexOf("Accepted")).toBeGreaterThan(owner.indexOf("New leads today"));
+    expect(owner.indexOf("Accepted")).toBeLessThan(owner.indexOf("Nothing on the schedule today"));
+    me.role = "office";
+    me.permissions = ["sales"];
+    expect(text(render(createElement(GlancePage)))).toContain("No accepted quotes waiting.");
+    me.role = "admin";
+    me.permissions = ["invoices"];
+    expect(text(render(createElement(GlancePage)))).not.toContain("No accepted quotes waiting");
+  });
+
+  it("shows each waiting quote with its client, quote, amount, day, deposit and next step", () => {
+    const html = card([
+      row({ id: "q1", client: "Jane Doe", deposit: "paid", value: 1450 }),
+      row({ id: "q2", number: 102, client: "Sam Hill", title: "Roofline lights", brand: "lights", acceptedAt: at("09:00", addDays(today, -2)), status: "converted", job: { id: "j9", number: 55, open: true, scheduled: false }, deposit: "unpaid" }),
+    ]);
+    const words = text(html);
+    for (const w of ["Jane Doe", "Washing", "Quote #101 · House wash", "Accepted today", "Deposit paid", "$1,450", "Convert to job", "Sam Hill", "Lights", "Quote #102 · Roofline lights", "Accepted 2 days ago", "Deposit not paid", "Job #55 not scheduled", "Schedule", "2 accepted quotes, $1,900", "To convert 1 · To schedule 1"]) expect(words).toContain(w);
+    expect(html).toContain('href="/quotes/q1"');
+    expect(html).toContain('href="/jobs/j9"');
+    // Newest first.
+    expect(words.indexOf("Jane Doe")).toBeLessThan(words.indexOf("Sam Hill"));
+  });
+
+  it("goes by the brand switch", () => {
+    const data = [row({ id: "w", client: "Wash Client" }), row({ id: "l", client: "Light Client", brand: "lights" })];
+    expect(text(card(data, "lights"))).toContain("Light Client");
+    expect(text(card(data, "lights"))).not.toContain("Wash Client");
+    expect(text(card(data, "washing"))).not.toContain("Light Client");
+  });
+
+  it("never lists the approved estimates brought in from Customer Factor, or jobs already booked", () => {
+    const words = text(card([
+      row({ id: "cf", client: "Old CF Client", sourceId: "cf:est:C12:2025-04-01", signedInApp: false }),
+      row({ id: "booked", client: "Booked Client", status: "converted", job: { id: "j", number: 1, open: true, scheduled: true } }),
+    ]));
+    expect(words).toContain("No accepted quotes waiting.");
+    expect(words).not.toContain("Old CF Client");
+    expect(words).not.toContain("Booked Client");
+    // The database filter: the app's own quotes, or an imported one with an approval made in the app.
+    expect(ACCEPTED_FILTER).toBe('source_id.is.null,and(source_id.not.like."cf:*",source_id.not.like."ghl:*"),approval.not.is.null');
+  });
+
+  it("says when it's loading or couldn't load", () => {
+    expect(card(undefined, "both", { pending: true })).toContain("skeleton");
+    expect(text(card(undefined, "both", { error: new Error("boom") }))).toContain("Couldn't load the accepted quotes");
+  });
+
+  it("keeps Needs attention from repeating an approved quote while Accepted shows it", () => {
+    const dashboard: Dashboard = { ...EMPTY_DASHBOARD, attention: [{ kind: "quote", title: "Quote #7 approved: convert to a job", detail: "House wash", link: "/quotes/q7" }, { kind: "quote", title: "Quote #8: changes requested", detail: "Roof", link: "/quotes/q8" }] };
+    const withCard = text(render(createElement(Attention, { money: true, accepted: true }), { dashboard }));
+    expect(withCard).not.toContain("Quote #7 approved");
+    expect(withCard).toContain("Quote #8: changes requested");
+    expect(text(render(createElement(Attention, { money: true, accepted: false }), { dashboard }))).toContain("Quote #7 approved");
+  });
+});
+
 describe("Customize", () => {
   it("lists only the cards the person may see, ticked unless hidden", () => {
     const html = renderToStaticMarkup(createElement(CustomizeList, { layout: { ...DEFAULT_LAYOUT, hidden: ["schedule"] }, access: { sales: true, numbers: false, money: false, editTargets: false, connectCalendars: false }, onChange: () => undefined }));
@@ -284,8 +353,9 @@ describe("Customize", () => {
     expect(words).toContain("Follow-ups");
     expect(words).not.toContain("Sales numbers");
     expect(words).not.toContain("Money owed");
-    expect((html.match(/type="checkbox"/g) ?? []).length).toBe(4);
-    expect((html.match(/checked=""/g) ?? []).length).toBe(3);
+    expect(words).toContain("Accepted");
+    expect((html.match(/type="checkbox"/g) ?? []).length).toBe(5);
+    expect((html.match(/checked=""/g) ?? []).length).toBe(4);
   });
 
   it("saves the person's own row with the layout and brand, and a reset keeps the brand with the usual layout", async () => {

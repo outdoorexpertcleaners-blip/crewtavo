@@ -7,6 +7,11 @@
  *   2. Today: new leads, leads nobody has contacted yet (red once anyone has waited over 15 minutes),
  *      estimates to send, jobs today, money collected today and money owed. Each opens its list.
  *      (No missed-calls cell: the app doesn't keep Quo's calls, only its texts.)
+ *   2a. Accepted: quotes clients said yes to that still need the office, newest first, each with
+ *      Convert to job (not a job yet) or Schedule (a job with no visit booked), when it was accepted
+ *      and whether the deposit is in (AcceptedCard). The approved estimates brought in from Customer
+ *      Factor are history and stay off it. Added Dec 2026 for Will: "an accepted section on the home
+ *      screen". With it showing, Needs attention doesn't repeat "approved: convert to a job".
  *   3. Today's schedule, a column per crew, and the estimate appointments from Google Calendar.
  *   4. Sales numbers: sold this month against the month's goal, close rate, average ticket and cost
  *      per customer, each against the same days before.
@@ -24,6 +29,8 @@
  * glanceAccess).
  */
 import {
+  acceptedQuotes,
+  acceptedWhen,
   averageTicket,
   BRAND_CHOICES,
   bookedValue,
@@ -58,6 +65,7 @@ import {
   windows,
   type BrandChoice,
   type CalendarItem,
+  type DepositState,
   type FollowUpRange,
   type HomeCard,
   type HomeLayout,
@@ -91,6 +99,7 @@ import {
   DEFAULT_PREFS,
   glanceAccess,
   homeKey,
+  loadAccepted,
   loadCrewHours,
   loadMoney,
   loadHistory,
@@ -104,6 +113,7 @@ import {
   savePrefs,
   type GlanceAccess,
   type HistoryData,
+  type AcceptedData,
   type HomePrefs,
   type MoneyData,
   type PrefsDb,
@@ -127,6 +137,7 @@ const STATE_TEXT: Record<VisitState, string> = { scheduled: "Scheduled", on_the_
 /** Which cards each person may see: a card with nothing they're allowed to see isn't offered. */
 const CARD_ACCESS: Record<HomeCard, (a: GlanceAccess) => boolean> = {
   today: () => true,
+  accepted: (a) => a.sales,
   schedule: () => true,
   kpis: (a) => a.numbers,
   month: (a) => a.numbers,
@@ -196,6 +207,7 @@ export function GlancePage() {
   const targets = useQuery({ queryKey: homeKey(company.id, "targets", today), queryFn: () => loadTargets(company.id, today), enabled: access.numbers });
   const crewHours = useQuery({ queryKey: homeKey(company.id, "crewhours", today), queryFn: () => loadCrewHours(company.id, tz, today), enabled: access.crewHours, refetchInterval: 300_000 });
   const reviews = useQuery({ queryKey: reviewsKey(company.id, today), queryFn: () => loadReviews(company.id, today), enabled: access.reviews, refetchInterval: 300_000 });
+  const accepted = useQuery({ queryKey: homeKey(company.id, "accepted", today), queryFn: () => loadAccepted(company.id), enabled: access.sales, refetchInterval: 60_000 });
   const history = useQuery({ queryKey: homeKey(company.id, "history", today), queryFn: () => loadHistory(company.id, tz, today), enabled: access.numbers, staleTime: 10 * 60_000, meta: { silent: true } });
 
   const brand = current.brand;
@@ -205,6 +217,7 @@ export function GlancePage() {
 
   const cards: Record<HomeCard, ReactNode> = {
     today: <TodayStrip key="today" brand={brand} today={today} tz={tz} access={access} schedule={schedule.data} sales={sales.data} money={money.data} />,
+    accepted: <AcceptedCard key="accepted" brand={brand} today={today} tz={tz} data={accepted.data} pending={accepted.isPending} error={accepted.error} retry={() => accepted.refetch()} />,
     schedule: <ScheduleCard key="schedule" brand={brand} today={today} tz={tz} data={schedule.data} pending={schedule.isPending} error={schedule.error} retry={() => schedule.refetch()} canConnect={access.connectCalendars} />,
     kpis: <KpiTiles key="kpis" brand={brand} today={today} tz={tz} sales={sales.data} targets={targets.data} history={history.data} pending={sales.isPending} error={sales.error} retry={() => sales.refetch()} />,
     month: <MonthCards key="month" brand={brand} today={today} tz={tz} sales={sales.data} targets={targets.data} schedule={schedule.data} rebook={history.data?.rebook} canEdit={access.editTargets} companyId={company.id} error={sales.error} retry={() => sales.refetch()} />,
@@ -213,7 +226,7 @@ export function GlancePage() {
     reviews: <ReviewsCard key="reviews" today={today} tz={tz} data={reviews.data} pending={reviews.isPending} error={reviews.error} retry={() => reviews.refetch()} bonus={reviewBonus(company.settings)} canLog={access.logReviews} companyId={company.id} />,
     followups: <FollowUps key="followups" brand={brand} today={today} tz={tz} sales={sales.data} pending={sales.isPending} error={sales.error} span={cardSpan(shown, "followups")} />,
     owed: <MoneyOwed key="owed" brand={brand} today={today} money={money.data} pending={money.isPending} error={money.error} span={cardSpan(shown, "owed")} />,
-    attention: <Attention key="attention" money={access.money} />,
+    attention: <Attention key="attention" money={access.money} accepted={shown.includes("accepted")} />,
   };
 
   return (
@@ -354,6 +367,66 @@ export function TodayStrip({ brand, today, tz, access, schedule, sales, money }:
           </Link>
         ))}
       </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------ Accepted */
+
+const DEPOSIT_TEXT: Record<DepositState, string | null> = { paid: "Deposit paid", part: "Deposit part paid", unpaid: "Deposit not paid", none: null };
+
+/**
+ * Quotes clients have accepted that still need the office (core acceptedQuotes): the client, the
+ * quote, what it's worth, when they said yes, the deposit, and the next step's button. The name opens
+ * the quote; Convert to job opens it too (its Convert to job button is there), Schedule opens the job
+ * (Add visit is there). On a phone the button drops under the words.
+ */
+export function AcceptedCard({ brand, today, tz, data, pending, error, retry }: { brand: BrandChoice; today: string; tz: string; data?: AcceptedData; pending?: boolean; error?: unknown; retry?: () => void }) {
+  const a = data ? acceptedQuotes(data, brand) : null;
+  return (
+    <section className={`${styles.card} ${styles.span12}`} aria-labelledby="glance-accepted">
+      <div className={styles.cardHead}>
+        <h2 id="glance-accepted" className={styles.cardTitle}><Icon name="thumbsUp" size={16} />Accepted{a && a.count > 0 && <span className="badge">{a.count}</span>}</h2>
+      </div>
+      {pending && !a && <Skeleton height={96} radius={12} />}
+      {Boolean(error) && !a && <ErrorState compact error={error} title="Couldn't load the accepted quotes" onRetry={retry} />}
+      {a && (a.rows.length === 0 ? (
+        <div className={styles.muted}>No accepted quotes waiting.</div>
+      ) : (
+        <div className={styles.list}>
+          {a.rows.map((q) => {
+            const deposit = DEPOSIT_TEXT[q.deposit];
+            return (
+              <div key={q.id} className={`${styles.item} ${styles.acceptedItem}`}>
+                <Link className={styles.itemMain} to={`/quotes/${q.id}`}>
+                  <span className={styles.itemTitle}>{q.client || "No name"}<span className={styles.brandChip} data-brand={q.brand}>{BRAND_SHORT[q.brand]}</span></span>
+                  <span className={styles.itemSub}>{[q.number ? `Quote #${q.number}` : null, q.title].filter(Boolean).join(" · ")}</span>
+                  <span className={styles.itemSub}>
+                    {acceptedWhen(q.acceptedAt, today, tz)}
+                    {deposit && <> · <span className={styles.deposit} data-deposit={q.deposit}>{deposit}</span></>}
+                    {q.next === "schedule" && q.job ? ` · Job${q.job.number ? ` #${q.job.number}` : ""} not scheduled` : ""}
+                  </span>
+                </Link>
+                <span className={`${styles.itemRight} ${styles.acceptedRight}`}>
+                  <span className={styles.amount}>{formatMoney(q.value)}</span>
+                  {q.next === "convert" || !q.job ? (
+                    <Link className="btn btn-sm btn-primary" to={`/quotes/${q.id}`}><Icon name="job" size={15} />Convert to job</Link>
+                  ) : (
+                    <Link className="btn btn-sm btn-primary" to={`/jobs/${q.job.id}`}><Icon name="calendar" size={15} />Schedule</Link>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {a && a.count > 0 && (
+        <div className={styles.cardFoot}>
+          <span>{plural(a.count, "accepted quote")}, {formatMoney(a.value)}</span>
+          <span>To convert {a.toConvert} · To schedule {a.toSchedule}</span>
+          {a.count > a.rows.length && <span>Showing the newest {a.rows.length}</span>}
+        </div>
+      )}
     </section>
   );
 }
@@ -688,15 +761,17 @@ export function MoneyOwed({ brand, today, money, pending, error, span = 5 }: { b
 
 /* ------------------------------------------------------------ Needs attention */
 
+/** Needs attention's "Quote #12 approved: convert to a job" (public.dashboard). */
+const APPROVED_QUOTE = / approved: convert to a job$/;
 const ATTENTION_ICON: Record<string, IconName> = { quote: "quote", invoice: "invoice", equipment: "truck", autopay_failed: "card", autopay_approval: "card", visit_change: "calendar", request: "requests", roof: "roofing" };
 
 /**
  * The few things that need someone and aren't on another card: autopay that failed or waits for an
  * OK, quotes with changes asked or approved and waiting to be a job, a client asking to move a
  * visit, equipment coming due. Hidden when there's nothing. Weather holds are left out (no weather on
- * this page), and so are late invoices when Money owed is showing them.
+ * this page), late invoices when Money owed is showing them, and approved quotes when Accepted is.
  */
-export function Attention({ money }: { money: boolean }) {
+export function Attention({ money, accepted = false }: { money: boolean; accepted?: boolean }) {
   const session = useSession();
   const tz = session.company.timezone;
   const dashboard = useQuery({ queryKey: ["dashboard", session.company.id], queryFn: () => api.get<Dashboard>("/dashboard"), refetchInterval: 60_000, meta: { silent: true } });
@@ -711,9 +786,10 @@ export function Attention({ money }: { money: boolean }) {
     ];
     const equipment: Dashboard["attention"] = due.slice(0, 3).map(({ id, n, machine }) => ({ kind: "equipment", title: `${n.name} ${n.state === "overdue" ? "overdue" : "coming due"}`, detail: `${machine} · ${n.summary}`, link: `/equipment/${id}` }));
     const asks: Dashboard["attention"] = (changes.data ?? []).slice(0, 5).map((r) => ({ kind: "visit_change", title: `${r.client?.display_name ?? "A client"} asked ${askedFor(r, tz, session.company.settings)}`, detail: r.visit?.title ?? null, link: changeLink(r) }));
-    const fromServer = (dashboard.data?.attention ?? []).filter((a) => a.kind !== "visit" && !(money && a.kind === "invoice"));
+    // An approved quote waiting to be a job is on the Accepted card when it's showing.
+    const fromServer = (dashboard.data?.attention ?? []).filter((a) => a.kind !== "visit" && !(money && a.kind === "invoice") && !(accepted && a.kind === "quote" && APPROVED_QUOTE.test(a.title)));
     return [...asks, ...fromServer, ...equipment];
-  }, [dashboard.data?.attention, gear.data, papers.data, changes.data, tz, session.company.settings, money]);
+  }, [dashboard.data?.attention, gear.data, papers.data, changes.data, tz, session.company.settings, money, accepted]);
   if (!items.length) return null;
   return (
     <section className={`${styles.card} ${styles.span12}`} aria-labelledby="glance-attention">

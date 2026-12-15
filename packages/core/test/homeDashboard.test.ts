@@ -1,10 +1,14 @@
 /**
  * The owner's daily-glance home page's sums (src/homeDashboard.ts): pace against the month's goal,
  * close rate, average ticket, cost per customer, follow-up groups, money owed, today's schedule a
- * crew at a time with the calendar's estimates, the brand switch, and the saved layout.
+ * crew at a time with the calendar's estimates, the Accepted card's quotes, the brand switch, and the
+ * saved layout.
  */
 import { describe, expect, it } from "vitest";
 import {
+  acceptedNext,
+  acceptedQuotes,
+  acceptedWhen,
   addMonths,
   averageTicket,
   bookedValue,
@@ -18,6 +22,7 @@ import {
   daysInMonth,
   daysLate,
   DEFAULT_LAYOUT,
+  depositState,
   estimatesToSend,
   followUpRange,
   followUps,
@@ -25,6 +30,7 @@ import {
   goalFor,
   groupSchedule,
   inBrand,
+  isImportedQuote,
   leadsOn,
   moneyOwed,
   monthPace,
@@ -43,6 +49,7 @@ import {
   waitText,
   windows,
   wonOn,
+  type AcceptedQuote,
   type CalendarItem,
   type FollowUpQuote,
   type Lead,
@@ -445,14 +452,21 @@ describe("the saved layout", () => {
   it("drops cards the app no longer has and puts new ones back where they belong", () => {
     const saved = { order: ["owed", "gone", "today", "owed"], hidden: ["kpis", "gone"] };
     const layout = readLayout(saved);
-    expect(layout.order).toEqual(["owed", "attention", "today", "schedule", "kpis", "month", "crewhours", "reviews", "followups"]);
+    expect(layout.order).toEqual(["owed", "attention", "today", "accepted", "schedule", "kpis", "month", "crewhours", "reviews", "followups"]);
     expect(layout.hidden).toEqual(["kpis"]);
   });
 
   it("adds the crew-hour and reviews cards to a layout saved before they existed, after This month", () => {
     const layout = readLayout({ order: ["today", "schedule", "kpis", "month", "followups", "owed", "attention"], hidden: ["owed"] });
-    expect(layout.order).toEqual(["today", "schedule", "kpis", "month", "crewhours", "reviews", "followups", "owed", "attention"]);
+    expect(layout.order).toEqual(["today", "accepted", "schedule", "kpis", "month", "crewhours", "reviews", "followups", "owed", "attention"]);
     expect(layout.hidden).toEqual(["owed"]);
+  });
+
+  it("adds the Accepted card, shown, right after Today to a layout saved before it existed", () => {
+    expect(DEFAULT_LAYOUT.order.slice(0, 3)).toEqual(["today", "accepted", "schedule"]);
+    const layout = readLayout({ order: ["schedule", "today", "kpis", "month", "crewhours", "reviews", "followups", "owed", "attention"], hidden: ["kpis"] });
+    expect(layout.order.slice(0, 3)).toEqual(["schedule", "today", "accepted"]);
+    expect(layout.hidden).toEqual(["kpis"]);
   });
 
   it("moves and hides cards", () => {
@@ -462,5 +476,75 @@ describe("the saved layout", () => {
     const hidden = toggleCard(DEFAULT_LAYOUT, "kpis");
     expect(hidden.hidden).toEqual(["kpis"]);
     expect(toggleCard(hidden, "kpis").hidden).toEqual([]);
+  });
+});
+
+describe("accepted quotes", () => {
+  const accepted = (over: Partial<AcceptedQuote>): AcceptedQuote => ({
+    id: `a${++n}`, number: n, title: "House wash", client: "Jane Doe", clientId: `c${n}`, value: 450, brand: "washing", status: "approved",
+    acceptedAt: at("2026-12-10"), sourceId: null, signedInApp: true, changeOrder: false, job: null, deposit: "none", ...over,
+  });
+
+  it("asks for a job for an approved quote, and a visit for a job that has none booked", () => {
+    expect(acceptedNext(accepted({}))).toBe("convert");
+    const job = { id: "j1", number: 7, open: true, scheduled: false };
+    expect(acceptedNext(accepted({ status: "converted", job }))).toBe("schedule");
+    expect(acceptedNext(accepted({ status: "converted", job: { ...job, scheduled: true } }))).toBeNull();
+    // A job that's done or archived has nothing left to book.
+    expect(acceptedNext(accepted({ status: "converted", job: { ...job, open: false } }))).toBeNull();
+    expect(acceptedNext(accepted({ status: "converted", job: null }))).toBeNull();
+    expect(acceptedNext(accepted({ status: "sent" }))).toBeNull();
+    // A change order joins a job that's already there.
+    expect(acceptedNext(accepted({ changeOrder: true }))).toBeNull();
+  });
+
+  it("leaves out the estimates brought in from Customer Factor and GoHighLevel, unless approved in the app since", () => {
+    expect(isImportedQuote("cf:est:C12:2026-03-01")).toBe(true);
+    expect(isImportedQuote("ghl:deal:abc")).toBe(true);
+    expect(isImportedQuote(null)).toBe(false);
+    expect(isImportedQuote("jobber:q1")).toBe(false);
+    expect(acceptedNext(accepted({ sourceId: "cf:est:C12:2026-03-01", signedInApp: false }))).toBeNull();
+    expect(acceptedNext(accepted({ sourceId: "ghl:deal:abc", signedInApp: false }))).toBeNull();
+    expect(acceptedNext(accepted({ sourceId: "cf:est:C12:2026-03-01", signedInApp: true }))).toBe("convert");
+    // The app's own quotes count however they were approved.
+    expect(acceptedNext(accepted({ signedInApp: false }))).toBe("convert");
+  });
+
+  it("lists the newest first, for the brand, with the count and what they're worth", () => {
+    const rows = [
+      accepted({ id: "old", acceptedAt: at("2026-12-01"), value: 300 }),
+      accepted({ id: "new", acceptedAt: at("2026-12-12"), value: 1200, brand: "lights" }),
+      accepted({ id: "mid", acceptedAt: at("2026-12-08"), status: "converted", job: { id: "j", number: 3, open: true, scheduled: false } }),
+      accepted({ id: "done", status: "converted", job: { id: "j2", number: 4, open: true, scheduled: true } }),
+      accepted({ id: "cf", sourceId: "cf:est:C1:2025-05-01", signedInApp: false, acceptedAt: at("2026-12-13") }),
+    ];
+    const all = acceptedQuotes(rows, "both");
+    expect(all.rows.map((r) => r.id)).toEqual(["new", "mid", "old"]);
+    expect(all.rows.map((r) => r.next)).toEqual(["convert", "schedule", "convert"]);
+    expect(all).toMatchObject({ count: 3, value: 1950, toConvert: 2, toSchedule: 1 });
+    expect(acceptedQuotes(rows, "lights").rows.map((r) => r.id)).toEqual(["new"]);
+    expect(acceptedQuotes(rows, "washing")).toMatchObject({ count: 2, value: 750 });
+    expect(acceptedQuotes(rows, "both", 1)).toMatchObject({ count: 3, rows: [{ id: "new" }] });
+    expect(acceptedQuotes([], "both")).toEqual({ count: 0, value: 0, toConvert: 0, toSchedule: 0, rows: [] });
+  });
+
+  it("says when it was accepted in the company's days", () => {
+    expect(acceptedWhen(at("2026-12-14", "08:00"), "2026-12-14", NY)).toBe("Accepted today");
+    // 11pm in New York on the 13th is already the 14th in UTC: still yesterday for the business.
+    expect(acceptedWhen(new Date("2026-12-14T04:00:00Z").toISOString(), "2026-12-14", NY)).toBe("Accepted yesterday");
+    expect(acceptedWhen(at("2026-12-10"), "2026-12-14", NY)).toBe("Accepted 4 days ago");
+  });
+
+  it("tells whether the deposit is in", () => {
+    expect(depositState(null, 0)).toBe("none");
+    expect(depositState(null, 150)).toBe("unpaid");
+    expect(depositState({ status: "sent", total: 150, balance_due: 150 }, 150)).toBe("unpaid");
+    expect(depositState({ status: "partially_paid", total: 150, balance_due: 50 }, 150)).toBe("part");
+    expect(depositState({ status: "paid", total: 150, balance_due: 0 }, 150)).toBe("paid");
+    expect(depositState({ status: "sent", total: 150, balance_due: 0 }, 150)).toBe("paid");
+    expect(depositState({ status: "draft", total: 150, balance_due: 150 }, 150)).toBe("unpaid");
+    // A voided deposit invoice: back to what the quote asks for.
+    expect(depositState({ status: "void", total: 150, balance_due: 0 }, 0)).toBe("none");
+    expect(depositState({ status: "void", total: 150, balance_due: 0 }, 150)).toBe("unpaid");
   });
 });
