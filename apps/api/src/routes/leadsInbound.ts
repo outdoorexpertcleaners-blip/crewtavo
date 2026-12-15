@@ -134,7 +134,7 @@ leadsInbound.post("/leads/inbound", withLeadKey, async (c) => {
   if (made.duplicate) {
     const reply = { request_id: made.request_id, client_id: made.client_id, duplicate: true, reference: made.number };
     // Zapier trying the same booking again: what's on file, without looking it up again.
-    return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, null).catch(quietly(NOTHING_ON_FILE))) } : reply);
+    return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, made.request_id, null).catch(quietly(NOTHING_ON_FILE))) } : reply);
   }
   // What a new online request sets going (routes/public.ts): the map, the automations, a draft quote.
   // An AI booking's address is looked up first, so a note that it wasn't found is in the details
@@ -145,7 +145,7 @@ leadsInbound.post("/leads/inbound", withLeadKey, async (c) => {
   kickAutomations(c, companyId);
   runInBackground(c, draftArrivedRequest(c.env, companyId, made.request_id));
   const reply = { request_id: made.request_id, client_id: made.client_id, duplicate: false, reference: made.number };
-  return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, checked).catch(quietly(NOTHING_ON_FILE))) } : reply, 201);
+  return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, made.request_id, checked).catch(quietly(NOTHING_ON_FILE))) } : reply, 201);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -164,9 +164,16 @@ const quietly = <T>(instead: T) => (error: unknown): T => {
 const PROPERTY_FIELDS = "id, line1, line2, city, region, postal_code, country, lat, lng";
 type PropertyRow = { id: string; line1: string | null; line2: string | null; city: string | null; region: string | null; postal_code: string | null; country: string | null; lat: number | null; lng: number | null };
 
-/** Whether a word (a town, a state, a zip) is already written in the street line, so it isn't added a second time. */
+/**
+ * Whether a word (a town, a state, a zip) is already written in the street line after its first
+ * comma ("1243 Fisker Trace, Milton, GA"), so it isn't added a second time. Only after the comma:
+ * a street named after its town ("12 Roswell Rd" in Roswell, "9 GA-9") still gets the town filled in.
+ */
 const words = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
-const alreadyIn = (line1: string, value: string) => words(line1).includes(words(value));
+const alreadyIn = (line1: string, value: string) => {
+  const comma = line1.indexOf(",");
+  return comma >= 0 && words(line1.slice(comma + 1)).includes(words(value));
+};
 
 /**
  * Looks the AI booking's property up on the map, waiting at most ADDRESS_CHECK_MS. Found: its spot is
@@ -224,12 +231,16 @@ async function noteOnRequest(admin: Db, requestId: string, note: string) {
   if (error) throw dbError(error);
   const details = (data as { details: string | null } | null)?.details ?? "";
   if (details.includes(note)) return;
-  const { error: saveError } = await admin.from("requests").update({ details: (details ? `${details}\n${note}` : note).slice(0, 8000) }).eq("id", requestId);
+  const { error: saveError } = await admin.from("requests").update({ details: details ? `${details.slice(0, 8000 - note.length - 1)}\n${note}` : note }).eq("id", requestId);
   if (saveError) throw dbError(saveError);
 }
 
-/** What an AI booking's reply adds: the address check, the address as saved, and the client's name as saved. */
-async function bookingReply(admin: Db, companyId: string, clientId: string, propertyId: string | null, checked: AddressCheck | null) {
+/**
+ * What an AI booking's reply adds: the address check, the address as saved, and the client's name as
+ * saved. With no check just made (the same booking sent again), it says what's on file: found when
+ * the property is on the map, not found when the request already carries the note.
+ */
+async function bookingReply(admin: Db, companyId: string, clientId: string, propertyId: string | null, requestId: string, checked: AddressCheck | null) {
   const [{ data: client, error: clientError }, { data: property, error: propertyError }] = await Promise.all([
     admin.from("clients").select("display_name").eq("id", clientId).eq("company_id", companyId).maybeSingle(),
     propertyId ? admin.from("properties").select(PROPERTY_FIELDS).eq("id", propertyId).eq("company_id", companyId).maybeSingle() : Promise.resolve({ data: null, error: null }),
@@ -238,8 +249,14 @@ async function bookingReply(admin: Db, companyId: string, clientId: string, prop
   if (propertyError) throw dbError(propertyError);
   const saved = property as PropertyRow | null;
   const located = saved?.lat != null && saved?.lng != null;
+  let check = checked ?? (located ? "found" : "unknown");
+  if (!checked && !located && saved) {
+    const { data: request, error: requestError } = await admin.from("requests").select("details").eq("id", requestId).eq("company_id", companyId).maybeSingle();
+    if (requestError) throw dbError(requestError);
+    if ((request as { details: string | null } | null)?.details?.includes(ADDRESS_NOT_FOUND_NOTE)) check = "not_found";
+  }
   return {
-    address_check: checked ?? (located ? "found" : "unknown"),
+    address_check: check,
     address_on_file: saved ? oneLineAddress(saved) || null : null,
     client_name: (client as { display_name: string | null } | null)?.display_name ?? null,
   };

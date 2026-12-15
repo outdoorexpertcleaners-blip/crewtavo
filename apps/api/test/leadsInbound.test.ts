@@ -289,8 +289,15 @@ describe("an AI phone booking's address", () => {
     expect(property()).toMatchObject({ lat: null, lng: null });
     // Zapier sending the same booking again: no new lookup, no second note.
     const again = await send({ ...BOOKING, street: "1243 Fiskar Trace, Milton, GA 30004", state: undefined });
-    expect(await again.json()).toMatchObject({ duplicate: true, address_check: "unknown", address_on_file: "1243 Fiskar Trace, Milton, GA 30004" });
+    expect(await again.json()).toMatchObject({ duplicate: true, address_check: "not_found", address_on_file: "1243 Fiskar Trace, Milton, GA 30004" });
     expect(world.looked).toHaveLength(1);
+  });
+
+  it("a street named after its town still gets the town filled in", async () => {
+    await withLeadKey();
+    world.lookUp = async () => ({ ...MILTON, formatted: "12 ROSWELL RD, ROSWELL, GA, 30075" });
+    const res = await send({ ...BOOKING, street: "12 Roswell Rd" });
+    expect(await res.json()).toMatchObject({ address_check: "found", address_on_file: "12 Roswell Rd, Roswell, GA 30075" });
   });
 
   it("the map not answering in time: the reply doesn't wait, and the lookup finishes in the background", async () => {
