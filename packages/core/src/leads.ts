@@ -128,6 +128,51 @@ export const leadFieldLabel = (name: string) => {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : name;
 };
 
+type LeadAddress = InboundLead["address"];
+
+/**
+ * The whole address sent in the street field ("1243 Fisker Trace, Milton, GA 30004", as the AI
+ * receptionist sends it), split into street, town, state and zip, so the property is saved the way
+ * one typed in is and the map lookup is asked properly. Only when it ends in a town, a two-letter
+ * state and a 5-digit zip (a zip+4 too), and no town or zip came in fields of their own; anything
+ * else is left just as it was sent.
+ */
+export function splitStreet(address: LeadAddress): LeadAddress {
+  if (!address.line1 || address.city || address.postal_code) return address;
+  const parts = /^(.+?),\s*([^,]*\p{L}[^,]*?),\s*([A-Za-z]{2})\.?\s+(\d{5}(?:-\d{4})?)(?:\s*,\s*(?:USA?|United States))?\s*$/iu.exec(address.line1);
+  if (!parts) return address;
+  const [, line1, city, state, zip] = parts;
+  return { ...address, line1: line1!.trim(), city: city!.trim(), region: address.region ?? state!.toUpperCase(), postal_code: zip! };
+}
+
+/**
+ * An estimate booked by the AI phone receptionist (Zapier's oe-wash-ai-booking): its own id starts
+ * "ai-booking-". Not the lead source, which may hold the caller's "how did you hear about us" answer.
+ * Its address is checked on the map while Zapier waits (routes/leadsInbound.ts).
+ */
+export const isAiBooking = (externalId: string | null | undefined) => Boolean(externalId?.startsWith("ai-booking-"));
+
+/** A property's address on one line, leaving out what isn't there: "1243 Fisker Trace, Milton, GA 30004". */
+export function oneLineAddress(a: { line1?: string | null; line2?: string | null; city?: string | null; region?: string | null; postal_code?: string | null }): string {
+  const stateZip = [a.region, a.postal_code].filter(Boolean).join(" ");
+  return [a.line1, a.line2, a.city, stateZip].map((part) => part?.trim()).filter(Boolean).join(", ");
+}
+
+/**
+ * The town, state and zip in the address the US Census geocoder matched ("1243 FISKER TRCE,
+ * MILTON, GA, 30004"), the town written in the usual way (Milton). Empty when it isn't laid out so.
+ */
+export function matchedAddressParts(formatted: string | null | undefined): { city?: string; region?: string; postal_code?: string } {
+  const parts = (formatted ?? "").split(",").map((part) => part.trim());
+  if (parts.length < 4) return {};
+  const [city, state, zip] = parts.slice(-3);
+  if (!/^[A-Za-z]{2}$/.test(state!) || !/^\d{5}(-\d{4})?$/.test(zip!) || !/\p{L}/u.test(city!)) return {};
+  return { city: tidyPersonName(city) ?? city!, region: state!.toUpperCase(), postal_code: zip! };
+}
+
+/** What's added to an AI booking's details when the map doesn't know the street it heard. */
+export const ADDRESS_NOT_FOUND_NOTE = "Address not found on the map: check the street spelling with the customer.";
+
 /** The lead, read from what the other app sent; what's wrong with it in words otherwise. */
 export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the lead as a JSON object of fields." };
@@ -156,12 +201,12 @@ export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } 
   const services = Array.isArray(found.services)
     ? found.services.map((s) => text(s, 100)).filter((s): s is string => Boolean(s))
     : (text(found.services) ?? "").split(/\s*[,;\n]\s*/).map((s) => s.trim().slice(0, 100)).filter(Boolean);
-  const address = {
+  const address = splitStreet({
     ...(text(found.street, 200) && { line1: text(found.street, 200)! }),
     ...(text(found.city, 100) && { city: text(found.city, 100)! }),
     ...(text(found.state, 50) && { region: text(found.state, 50)! }),
     ...(text(found.zip, 12) && { postal_code: text(found.zip, 12)! }),
-  };
+  });
   return {
     ok: true,
     lead: {

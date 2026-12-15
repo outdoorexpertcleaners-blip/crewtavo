@@ -4,7 +4,7 @@
  * receptionist sends: a name as heard, "Unknown caller", an email read out. Every name here is made up.
  */
 import { describe, expect, it } from "vitest";
-import { inboundLeadDetails, inboundLeadTitle, leadBrand, readInboundLead, spokenEmail, tidyPersonName } from "../src/leads";
+import { inboundLeadDetails, inboundLeadTitle, isAiBooking, leadBrand, matchedAddressParts, oneLineAddress, readInboundLead, spokenEmail, splitStreet, tidyPersonName } from "../src/leads";
 
 describe("an inbound lead", () => {
   it("reads Zapier's fields however they were named", () => {
@@ -78,5 +78,51 @@ describe("an inbound lead", () => {
     expect(unknown.ok && unknown.lead).toMatchObject({ name: "+14045550185", spokenName: null, email: null });
     const split = readInboundLead({ first_name: "JO", last_name: "PAYNE", phone: "4045550186", brand: "washing" });
     expect(split.ok && split.lead.spokenName).toBe("Jo Payne");
+  });
+});
+
+describe("a whole address sent in the street field", () => {
+  const lead = (fields: Record<string, unknown>) => {
+    const read = readInboundLead({ phone: "4045550187", brand: "washing", ...fields });
+    if (!read.ok) throw new Error(read.error);
+    return read.lead.address;
+  };
+
+  it("is split into street, town, state and zip, as the AI receptionist sends it", () => {
+    expect(lead({ street: "1243 Fisker Trace, Milton, GA 30004" })).toEqual({ line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" });
+    expect(lead({ address: "12 Oak St, Apt 2, Johns Creek, ga 30097-1234, USA" })).toEqual({ line1: "12 Oak St, Apt 2", city: "Johns Creek", region: "GA", postal_code: "30097-1234" });
+    // A state sent on its own is kept.
+    expect(lead({ street: "1243 Fisker Trace, Milton, GA 30004", state: "Georgia" })).toEqual({ line1: "1243 Fisker Trace", city: "Milton", region: "Georgia", postal_code: "30004" });
+  });
+
+  it("is left as sent when a town or zip came on its own, or it doesn't end in a town, state and zip", () => {
+    expect(lead({ street: "1243 Fisker Trace, Milton, GA 30004", zip: "30004" })).toEqual({ line1: "1243 Fisker Trace, Milton, GA 30004", postal_code: "30004" });
+    expect(lead({ street: "1243 Fisker Trace, Milton, GA 30004", city: "Milton" })).toEqual({ line1: "1243 Fisker Trace, Milton, GA 30004", city: "Milton" });
+    expect(lead({ street: "1243 Fisker Trace, Milton, GA" })).toEqual({ line1: "1243 Fisker Trace, Milton, GA" });
+    expect(lead({ street: "1243 Fisker Trace" })).toEqual({ line1: "1243 Fisker Trace" });
+    expect(lead({ street: "Milton, GA 30004" })).toEqual({ line1: "Milton, GA 30004" });
+    expect(splitStreet({})).toEqual({});
+  });
+});
+
+describe("an AI booking's address check", () => {
+  it("knows an AI booking by its own id, not its source", () => {
+    expect(isAiBooking("ai-booking-123")).toBe(true);
+    expect(isAiBooking("ai-call-123")).toBe(false);
+    expect(isAiBooking("fb-lead-1")).toBe(false);
+    expect(isAiBooking(null)).toBe(false);
+  });
+
+  it("reads the town, state and zip from the address the map matched", () => {
+    expect(matchedAddressParts("1243 FISKER TRCE, MILTON, GA, 30004")).toEqual({ city: "Milton", region: "GA", postal_code: "30004" });
+    expect(matchedAddressParts("10 OAK ST, NORTH LITTLE ROCK, AR, 72114")).toEqual({ city: "North Little Rock", region: "AR", postal_code: "72114" });
+    expect(matchedAddressParts("10 Downing Street, London, United Kingdom")).toEqual({});
+    expect(matchedAddressParts(null)).toEqual({});
+  });
+
+  it("writes the address on one line, leaving out what isn't there", () => {
+    expect(oneLineAddress({ line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" })).toBe("1243 Fisker Trace, Milton, GA 30004");
+    expect(oneLineAddress({ line1: "1243 Fisker Trace", line2: null, city: null, region: "GA", postal_code: null })).toBe("1243 Fisker Trace, GA");
+    expect(oneLineAddress({})).toBe("");
   });
 });
