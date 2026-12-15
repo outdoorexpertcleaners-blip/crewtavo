@@ -9,9 +9,12 @@
 -- (private.lead_name_fit):
 --   * The same person ("Kimberly K" and "Kim Known", "Will McHue" heard for "Will McHugh"): their
 --     client, as before.
---   * No name given (or "Unknown caller"): their client, as before.
+--   * The client is called by one name only ("Kim", "Smith") and it's the first or the family name
+--     given (or nearly, as heard on a call): their client, now called by the fuller name given.
+--   * No name given ("Unknown caller", "Customer", "Test", one letter, "?"): their client, as before.
 --   * The client has no name of their own (made from a lead with only a phone or an email, so
---     called by it): their client, now called by the name given.
+--     called by it, or a placeholder such as "Blank" or "Customer"): their client, now called by
+--     the name given.
 --   * The same family name, another first name (a spouse calling about the same house), or only a
 --     first name that isn't theirs: their client, and the caller is added to it as a contact
 --     (client_contacts: name, phone, email) unless they're one already. The request's title ends
@@ -25,28 +28,51 @@
 -- agreeing it goes as before (the email decides, else a new lead).
 --
 -- Email: a lead's email fills in its client's email when they have none; an email they have is never
--- changed (a contact's goes on the contact).
+-- changed. A caller added as a contact (the household) is someone else, so their email goes on the
+-- contact only, never on the client.
 --
 -- The function's arguments and what it returns are as they were (plus 'caller_contact_id' and
 -- 'name_fit'), so Zapier's leads (Facebook Lead Ads and the AI receptionist) need no change.
 -- supabase/tests/lead_keys_test.sql covers it.
 
+-- Whether a name's words (private.name_words) are no name at all: none ("?" has no letters), only
+-- one-letter words ("K", "J S"), or only placeholder words ("Unknown caller", "Blank", "Customer",
+-- "Test Client", "N/A", "No name").
+create or replace function private.lead_blank_name(p_words text[]) returns boolean
+language sql immutable parallel safe set search_path = '' as $$
+  select coalesce(cardinality(p_words), 0) = 0
+      or p_words <@ array['unknown', 'caller', 'lead', 'blank', 'customer', 'client', 'test', 'none', 'na', 'noname',
+                          'no', 'not', 'given', 'name', 'new', 'anonymous']::text[]
+      or not exists (select 1 from unnest(p_words) w where length(w) > 1)
+$$;
+comment on function private.lead_blank_name(text[]) is 'Whether a name''s words are no name: none, one letter each, or placeholders such as Unknown, Blank, Customer, Client, Test (private.lead_name_fit).';
+revoke all on function private.lead_blank_name(text[]) from public;
+grant execute on function private.lead_blank_name(text[]) to service_role;
+
 -- How a name given with a lead fits a client's name (both read with private.name_words: lower-case,
 -- letters only, without Jr/Sr/II/III/IV):
---   no_name    nothing was given that's a name
+--   no_name    nothing was given that's a name (private.lead_blank_name)
 --   unnamed    the client has no name of their own (none, an email, or a placeholder)
 --   same       the same person: first names where one is the other or starts it, and family names
 --              that agree (the same, one starts the other as an initial does, or nearly the same
---              spelling, as a name heard on a call can be); only a first name, the first names agree
+--              spelling, as a name heard on a call can be); only a first name, the first names agree;
+--              a client called by one name only, when it's the first name given (or starts it, or
+--              nearly) or the family name given (or nearly)
 --   household  the same family name but another first name, or only one name that isn't theirs
 --   other      another family name: someone else
+-- "Nearly" is pg_trgm's similarity of at least 0.4 ("mchue" and "mchugh").
 create or replace function private.lead_name_fit(p_client_name text, p_given text) returns text
 language sql immutable parallel safe set search_path = '' as $$
   select case
-    when cardinality(n.g) = 0 or n.g in ('{unknown}'::text[], '{unknown,caller}'::text[], '{caller}'::text[], '{lead}'::text[]) then 'no_name'
-    when coalesce(p_client_name, '') like '%@%' or cardinality(n.c) = 0
-         or n.c in ('{unknown}'::text[], '{unknown,caller}'::text[], '{caller}'::text[], '{lead}'::text[]) then 'unnamed'
-    when cardinality(n.g) = 1 or cardinality(n.c) = 1 then
+    when private.lead_blank_name(n.g) then 'no_name'
+    when coalesce(p_client_name, '') like '%@%' or private.lead_blank_name(n.c) then 'unnamed'
+    when cardinality(n.c) = 1 then
+      case when starts_with(n.g[1], n.c[1]) or starts_with(n.c[1], n.g[1])
+                or extensions.similarity(n.g[1], n.c[1]) >= 0.4
+                or n.c[1] = n.g[cardinality(n.g)]
+                or extensions.similarity(n.c[1], n.g[cardinality(n.g)]) >= 0.4 then 'same'
+           else 'household' end
+    when cardinality(n.g) = 1 then
       case when starts_with(n.g[1], n.c[1]) or starts_with(n.c[1], n.g[1]) then 'same' else 'household' end
     when not (n.g[cardinality(n.g)] = n.c[cardinality(n.c)]
               or starts_with(n.g[cardinality(n.g)], n.c[cardinality(n.c)])
@@ -173,9 +199,13 @@ begin
     update public.clients set lead_source = v_source_name where id = v_client and nullif(btrim(lead_source), '') is null;
     if v_fit = 'unnamed' then
       update public.clients set display_name = v_given where id = v_client;
+    elsif v_fit = 'same' and cardinality(private.name_words(v_client_name)) = 1 and cardinality(private.name_words(v_given)) >= 2 then
+      -- Called by one name only ("Kim"), and the fuller name given is theirs ("Kim Known").
+      update public.clients set display_name = v_given where id = v_client;
     end if;
-    -- An email fills in one they don't have; one they have is never changed.
-    if v_email is not null then
+    -- An email fills in one they don't have; one they have is never changed. A household caller's
+    -- email is theirs, not the client's: it goes on their contact only.
+    if v_email is not null and v_fit <> 'household' then
       update public.clients set email = v_email where id = v_client and nullif(btrim(email), '') is null;
     end if;
     if v_fit = 'household' then
