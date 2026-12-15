@@ -36,10 +36,15 @@
  * An estimate the AI receptionist booked (external_id "ai-booking-…", Zapier's oe-wash-ai-booking)
  * has its address checked on the map while Zapier waits, because a street misheard on the phone
  * otherwise goes unnoticed until someone drives out. The reply then says, for Zapier to use:
- *   address_check    "found" (the map knows it, and the property now has its spot), "not_found"
- *                    (it doesn't, and the property has a town or zip: the request's details say
- *                    to check the spelling with the customer), or "unknown" (no address, or the map didn't answer in time; the
+ *   address_check    "found" (the map knows it, and the property now has its spot), "different"
+ *                    (the map knows the street by another spelling, "Burdett Court" as "Burdette Ct":
+ *                    the property has its spot, and the request's details say to check the
+ *                    spelling with the customer), "not_found" (it doesn't, and the property has a
+ *                    town or zip: the request's details say to check the spelling with the
+ *                    customer), or "unknown" (no address, or the map didn't answer in time; the
  *                    lookup then carries on in the background, as for any other lead)
+ *   address_on_map   with "different": the house number and street as the map spells them
+ *                    ("15745 Burdette Ct"); null otherwise
  *   address_on_file  the property's address on one line as saved, with any town, state or zip the
  *                    map filled in; null when the request has no property
  *   client_name      the client's name as saved
@@ -48,7 +53,7 @@
  * admins make it and turn it off.
  */
 import { ADMINS } from "@crewtavo/core";
-import { ADDRESS_NOT_FOUND_NOTE, inboundLeadDetails, inboundLeadTitle, isAiBooking, matchedAddressParts, oneLineAddress, readInboundLead } from "@crewtavo/core/leads";
+import { ADDRESS_NOT_FOUND_NOTE, ADDRESS_SPELLING_NOTE_START, addressSpellingNote, inboundLeadDetails, inboundLeadTitle, isAiBooking, matchedAddressParts, oneLineAddress, readInboundLead, sameStreet, streetsAlike } from "@crewtavo/core/leads";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { createMiddleware } from "hono/factory";
@@ -62,7 +67,7 @@ import { reportError } from "../lib/monitoring";
 import { sha256Hex } from "../lib/recovery";
 import { adminClient, type Db } from "../lib/supabase";
 import { clientIp } from "../lib/visitor";
-import { lookUpAddress, type AddressLookup } from "../services/external";
+import { findStreet, lookUpAddress, type GeocodeResult } from "../services/external";
 import { addressOf, saveLocation } from "../services/properties";
 import { draftArrivedRequest } from "../services/quoteDrafts";
 import { geocodeLater } from "./public";
@@ -152,8 +157,17 @@ leadsInbound.post("/leads/inbound", withLeadKey, async (c) => {
 // An AI booking's address, checked on the map
 // ---------------------------------------------------------------------------------------------
 
-type AddressCheck = "found" | "not_found" | "unknown";
-const NOTHING_ON_FILE = { address_check: "unknown" as AddressCheck, address_on_file: null as string | null, client_name: null as string | null };
+type AddressCheck = "found" | "different" | "not_found" | "unknown";
+const NOTHING_ON_FILE = { address_check: "unknown" as AddressCheck, address_on_file: null as string | null, address_on_map: null as string | null, client_name: null as string | null };
+
+/** A street the map spelled in capitals ("BURDETTE CT") as it's written on a letter ("Burdette Ct"). */
+const letterCase = (street: string) => (street === street.toUpperCase() ? street.toLowerCase().replace(/\b\p{L}/gu, (ch) => ch.toUpperCase()) : street);
+
+/** The house number and street as the map spells them: the number on file, the map's street. */
+function mapSpelling(line1: string, street: string) {
+  const number = line1.trim().match(/^\d+[A-Za-z]?(-\d+)?(?=\s)/)?.[0];
+  return [number, letterCase(street.trim())].filter(Boolean).join(" ");
+}
 
 /** A hitch after the request was made: reported, and the reply goes out with this instead. */
 const quietly = <T>(instead: T) => (error: unknown): T => {
@@ -204,17 +218,17 @@ async function checkAddress(c: Context<AppEnv>, companyId: string, propertyId: s
   const { address, abroad } = addressOf(property);
   if (address.replace(/\s+/g, " ").trim().length < 5) return "unknown";
 
-  const apply = async (found: AddressLookup): Promise<AddressCheck> => {
-    if (found === "failed") return "unknown";
-    if (found === "none") {
-      // A street alone (no town or zip) is too little to say the map doesn't know it.
-      if (!property.city?.trim() && !property.postal_code?.trim()) return "unknown";
-      await noteOnRequest(admin, requestId, ADDRESS_NOT_FOUND_NOTE);
-      return "not_found";
-    }
-    await saveLocation(admin, propertyId, found);
-    const matched = matchedAddressParts(found.formatted);
-    const line1 = property.line1 ?? "";
+  const line1 = property.line1 ?? "";
+  const notFound = async (): Promise<AddressCheck> => {
+    // A street alone (no town or zip) is too little to say the map doesn't know it.
+    if (!property.city?.trim() && !property.postal_code?.trim()) return "unknown";
+    await noteOnRequest(admin, requestId, ADDRESS_NOT_FOUND_NOTE);
+    return "not_found";
+  };
+  /** Keeps where the house is, and fills in a town, state or zip the property is missing. */
+  const keep = async (spot: GeocodeResult) => {
+    await saveLocation(admin, propertyId, spot);
+    const matched = matchedAddressParts(spot.formatted);
     const fill: { city?: string; region?: string; postal_code?: string } = {};
     if (!wholeAddressIn(line1, matched)) for (const field of ["city", "region", "postal_code"] as const) {
       const value = matched[field];
@@ -224,20 +238,43 @@ async function checkAddress(c: Context<AppEnv>, companyId: string, propertyId: s
       const { error: fillError } = await admin.from("properties").update(fill).eq("id", propertyId);
       if (fillError) throw dbError(fillError);
     }
-    return "found";
+  };
+  const apply = async (found: Awaited<ReturnType<typeof findStreet>>): Promise<AddressCheck> => {
+    if (found === "failed") return "unknown";
+    if (found === "none") return notFound();
+    const { street, spot } = found;
+    if (!street || sameStreet(line1, street)) {
+      if (spot) await keep(spot);
+      return "found";
+    }
+    // The map puts a misspelled street right without saying so. A street spelled nearly the same is
+    // the caller's street spelled another way; anything else is another street, so not this one.
+    if (!streetsAlike(line1, street)) return notFound();
+    if (spot) await keep(spot);
+    await noteOnRequest(admin, requestId, addressSpellingNote(mapSpelling(line1, street)));
+    return "different";
   };
 
-  const lookup = lookUpAddress(address, { world: abroad }).catch((): AddressLookup => "failed");
+  // Abroad: only whether the map knows the place, as for any other lead.
+  const lookup = abroad
+    ? lookUpAddress(address, { world: true }).then((hit): Awaited<ReturnType<typeof findStreet>> => (typeof hit === "string" ? hit : { street: "", spot: hit }))
+    : findStreet({ query: address, number: houseNumber(line1), state: property.region ?? matchedState(line1) });
+  const safe = lookup.catch((): "failed" => "failed");
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((done) => (timer = setTimeout(() => done("late"), ADDRESS_CHECK_MS)));
-  const found = await Promise.race([lookup, late]);
+  const found = await Promise.race([safe, late]);
   clearTimeout(timer);
   if (found === "late") {
-    runInBackground(c, lookup.then(apply));
+    runInBackground(c, safe.then(apply));
     return "unknown";
   }
   return apply(found);
 }
+
+/** The house number at the start of a street line ("15745 Burdett Court" -> "15745"). */
+const houseNumber = (line1: string) => line1.trim().match(/^\d+[A-Za-z]?(?=[\s,])/)?.[0] ?? null;
+/** A state written in the street line ("1243 Fisker Trace, Milton, GA 30004" -> "GA"). */
+const matchedState = (line1: string) => line1.match(/,\s*([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*$/)?.[1]?.toUpperCase() ?? null;
 
 /** A line added at the end of a request's details. */
 async function noteOnRequest(admin: Db, requestId: string, note: string) {
@@ -263,15 +300,23 @@ async function bookingReply(admin: Db, companyId: string, clientId: string, prop
   if (propertyError) throw dbError(propertyError);
   const saved = property as PropertyRow | null;
   const located = saved?.lat != null && saved?.lng != null;
-  let check = checked ?? (located ? "found" : "unknown");
-  if (!checked && !located && saved) {
+  let check: AddressCheck = checked ?? (located ? "found" : "unknown");
+  let onMap: string | null = null;
+  if (saved && (check === "different" || !checked)) {
     const { data: request, error: requestError } = await admin.from("requests").select("details").eq("id", requestId).eq("company_id", companyId).maybeSingle();
     if (requestError) throw dbError(requestError);
-    if ((request as { details: string | null } | null)?.details?.includes(ADDRESS_NOT_FOUND_NOTE)) check = "not_found";
+    const details = (request as { details: string | null } | null)?.details ?? "";
+    // The map's spelling, from the note the check left ("The map spells this street "…": …").
+    const spelled = details.split("\n").find((line) => line.startsWith(ADDRESS_SPELLING_NOTE_START))?.match(/"([^"]+)"/)?.[1] ?? null;
+    if (check === "different" || (!checked && located && spelled)) {
+      check = "different";
+      onMap = spelled;
+    } else if (!checked && !located && details.includes(ADDRESS_NOT_FOUND_NOTE)) check = "not_found";
   }
   return {
     address_check: check,
     address_on_file: saved ? oneLineAddress(saved) || null : null,
+    address_on_map: onMap,
     client_name: (client as { display_name: string | null } | null)?.display_name ?? null,
   };
 }

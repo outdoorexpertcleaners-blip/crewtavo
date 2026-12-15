@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { cronMatches } from "../src/lib/cron";
 import { adminClient } from "../src/lib/supabase";
-import { geocodeAddress, lookUpAddress } from "../src/services/external";
+import { findStreet, geocodeAddress, lookUpAddress } from "../src/services/external";
 import { relocatePins, resetRelocatePins, saveLocation } from "../src/services/properties";
 import { CRON_TASKS, runTask, TASKS } from "../src/tasks";
 
@@ -38,7 +38,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("looking an address up", () => {
   it("asks the Census geocoder, and nobody else for a US address", async () => {
     const asked = serve(() => census([PELL]));
-    expect(await lookUpAddress("  418 Pell   Ave, Rocky Mount, VA ")).toEqual({ lat: 36.99, lng: -79.88, formatted: PELL.matchedAddress, country: "US", source: "census" });
+    expect(await lookUpAddress("  418 Pell   Ave, Rocky Mount, VA ")).toEqual({ lat: 36.99, lng: -79.88, formatted: PELL.matchedAddress, country: "US", source: "census", street: "PELL AVE" });
     expect(asked.map((u) => u.host)).toEqual(["geocoding.geo.census.gov"]);
     expect(asked[0]!.searchParams.get("address")).toBe("418 Pell Ave, Rocky Mount, VA");
   });
@@ -83,6 +83,52 @@ describe("looking an address up", () => {
     const asked = serve(() => census([PELL]));
     expect(await lookUpAddress(" 418 ")).toBe("none");
     expect(asked).toHaveLength(0);
+  });
+});
+
+describe("checking a booked address's street", () => {
+  const ask = (query: string, number: string | null = "15745") => findStreet({ query, number, state: "GA" });
+  const feature = (properties: Record<string, string>, at: [number, number] = [-84.305, 34.1748]) => ({ geometry: { coordinates: at }, properties: { countrycode: "US", state: "Georgia", city: "Milton", ...properties } });
+  const blocked = (features: unknown[]) => serve((url) => (url.host === "photon.komoot.io" ? { features } : new Response("Access denied", { status: 403 })));
+  beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
+  afterEach(() => vi.restoreAllMocks());
+
+  it("asks the Census and OpenStreetMap at once, and takes the Census's match, house and all", async () => {
+    const asked = serve((url) => (url.host === "photon.komoot.io" ? { features: [] } : census([{ matchedAddress: "15745 BURDETTE CT, MILTON, GA, 30004", coordinates: { x: -84.3, y: 34.17 } }])));
+    expect(await ask("15745 Burdett Court, Milton, GA")).toEqual({ street: "BURDETTE CT", spot: { lat: 34.17, lng: -84.3, formatted: "15745 BURDETTE CT, MILTON, GA, 30004", country: "US", source: "census", street: "BURDETTE CT" } });
+    expect(new Set(asked.map((u) => u.host))).toEqual(new Set(["geocoding.geo.census.gov", "photon.komoot.io"]));
+  });
+
+  it("with the Census turning the server away: OpenStreetMap's road, with no spot (it could be anywhere on it)", async () => {
+    blocked([feature({ type: "city", osm_key: "place", name: "Milton" }), feature({ type: "street", osm_key: "highway", name: "Burdette Court" })]);
+    expect(await ask("15745 Burdett Court, Milton, GA")).toEqual({ street: "Burdette Court", spot: null });
+  });
+
+  it("an OpenStreetMap house is kept only when it has the same number", async () => {
+    const house = feature({ type: "house", osm_key: "place", housenumber: "15745", street: "Burdette Court", postcode: "30004" });
+    blocked([house]);
+    expect(await ask("15745 Burdett Court, Milton, GA")).toEqual({ street: "Burdette Court", spot: { lat: 34.1748, lng: -84.305, formatted: "15745 Burdette Court, Milton, GA, 30004", country: "US", source: "openstreetmap", street: "Burdette Court" } });
+    blocked([{ ...house, properties: { ...house.properties, housenumber: "15730" } }]);
+    expect(await ask("12 Burdette Court, Milton, GA", "12")).toEqual({ street: "Burdette Court", spot: null });
+  });
+
+  it("never a business or landmark, a place in another state or country, or just the town", async () => {
+    blocked([
+      feature({ type: "house", osm_key: "amenity", name: "Hopewell Baptist Church", housenumber: "15730", street: "Hopewell Road" }),
+      feature({ type: "street", osm_key: "highway", name: "Burdette Court", state: "Alabama" }),
+      feature({ type: "street", osm_key: "highway", name: "Burdette Court", countrycode: "CA" }),
+      feature({ type: "city", osm_key: "place", name: "Milton" }),
+    ]);
+    expect(await ask("15730 Hopewell Rd, Milton, GA", "15730")).toBe("none");
+  });
+
+  it("says none when neither knows it, and failed when neither answered", async () => {
+    blocked([]);
+    expect(await ask("1243 Fisker Trace, Milton, GA")).toBe("none");
+    serve((url) => (url.host === "photon.komoot.io" ? new Response("busy", { status: 503 }) : census([])));
+    expect(await ask("1243 Fisker Trace, Milton, GA")).toBe("none");
+    serve(() => new Response("busy", { status: 503 }));
+    expect(await ask("1243 Fisker Trace, Milton, GA")).toBe("failed");
   });
 });
 

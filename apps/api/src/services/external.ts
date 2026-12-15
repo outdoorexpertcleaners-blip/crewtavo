@@ -54,6 +54,11 @@ export interface GeocodeResult {
   /** Two-letter country code when the geocoder says (US for the Census geocoder). */
   country: string | null;
   source: "census" | "openstreetmap";
+  /**
+   * The street the geocoder matched, without the house number ("BURDETTE CT", "Burdette Court"),
+   * when it says. Geocoders quietly put a misspelled street right, so this is how a caller can tell.
+   */
+  street?: string | null;
 }
 
 /**
@@ -61,6 +66,29 @@ export interface GeocodeResult {
  * it, or "failed" when one couldn't be reached or didn't answer properly (worth asking again later).
  */
 export type AddressLookup = GeocodeResult | "none" | "failed";
+
+/** The street of the Census's matched address: its first part, without the house number. */
+const censusStreet = (matched: string) => matched.split(",")[0]!.trim().replace(/^\d+[A-Za-z]?(-\d+)?\s+/, "") || null;
+
+/** When the Census last didn't answer properly, so the log says so once in a while, not on every lookup. */
+let censusSilentLoggedAt = 0;
+
+/** The Census geocoder (US addresses only, no key). */
+async function census(query: string, timeoutMs = 10_000): Promise<AddressLookup> {
+  const params = new URLSearchParams({ address: query, benchmark: "Public_AR_Current", format: "json" });
+  const res = await fetch(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?${params}`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
+  const body = res?.ok ? ((await res.json().catch(() => null)) as { result?: { addressMatches?: Array<{ matchedAddress: string; coordinates: { x: number; y: number } }> } } | null) : null;
+  const matches = body?.result?.addressMatches;
+  const match = Array.isArray(matches) ? matches[0] : undefined;
+  if (match) return { lat: match.coordinates.y, lng: match.coordinates.x, formatted: match.matchedAddress, country: "US", source: "census", street: censusStreet(match.matchedAddress) };
+  // An answer with no matches means the Census doesn't know the address; anything else, that it didn't answer.
+  if (Array.isArray(matches)) return "none";
+  if (Date.now() - censusSilentLoggedAt > 60 * 60 * 1000) {
+    censusSilentLoggedAt = Date.now();
+    console.warn(`Census geocoder didn't answer properly (${res ? `HTTP ${res.status}, ${res.headers.get("content-type") ?? "no content type"}` : "unreachable or too slow"})`);
+  }
+  return "failed";
+}
 
 /**
  * Address -> coordinates, from the free US Census Bureau geocoder (US addresses only, no key). With
@@ -71,15 +99,73 @@ export type AddressLookup = GeocodeResult | "none" | "failed";
 export async function lookUpAddress(address: string, options: { world?: boolean } = {}): Promise<AddressLookup> {
   const query = address.replace(/\s+/g, " ").trim();
   if (query.length < 5) return "none";
-  const params = new URLSearchParams({ address: query, benchmark: "Public_AR_Current", format: "json" });
-  const res = await fetch(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?${params}`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
-  const body = res?.ok ? ((await res.json().catch(() => null)) as { result?: { addressMatches?: Array<{ matchedAddress: string; coordinates: { x: number; y: number } }> } } | null) : null;
-  const matches = body?.result?.addressMatches;
-  const match = Array.isArray(matches) ? matches[0] : undefined;
-  if (match) return { lat: match.coordinates.y, lng: match.coordinates.x, formatted: match.matchedAddress, country: "US", source: "census" };
-  if (options.world) return photon(query);
-  // An answer with no matches means the Census doesn't know the address; anything else, that it didn't answer.
-  return Array.isArray(matches) ? "none" : "failed";
+  const found = await census(query);
+  if (typeof found !== "string") return found;
+  return options.world ? photon(query) : found;
+}
+
+/** The two-letter code of a US state written either way ("Georgia", "GA" -> "GA"). */
+const US_STATES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT", delaware: "DE",
+  "district of columbia": "DC", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA",
+  kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN",
+  mississippi: "MS", missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH", oklahoma: "OK", oregon: "OR",
+  pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT",
+  vermont: "VT", virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY",
+};
+const stateCode = (state: string | null | undefined) => {
+  const s = (state ?? "").trim();
+  return /^[A-Za-z]{2}$/.test(s) ? s.toUpperCase() : (US_STATES[s.toLowerCase()] ?? null);
+};
+
+/**
+ * What the map says about a booked address's street, for checking how it was spelled.
+ *   street  the street the map matched (without a house number): the Census's, else OpenStreetMap's
+ *   spot    where the house is, to keep with the property: the Census's match, or an OpenStreetMap
+ *           house with the same number. A street-wide hit has no spot (it could be anywhere on the
+ *           road), and neither does a house with another number.
+ * "none": neither knows a street there; "failed": neither answered. Both are asked at once, so a
+ * Census that hangs (it turns some hosting networks away) doesn't use up the time a caller waits.
+ * OpenStreetMap only counts a house or a road in the US, in the state asked about when one is given,
+ * never a business or a landmark, and never just the town.
+ */
+export async function findStreet(address: { query: string; number: string | null; state: string | null }): Promise<{ street: string; spot: GeocodeResult | null } | "none" | "failed"> {
+  const query = address.query.replace(/\s+/g, " ").trim();
+  if (query.length < 5) return "none";
+  const [fromCensus, fromMap] = await Promise.all([census(query, 5_000), photonFeatures(query, 5)]);
+  if (typeof fromCensus !== "string") return { street: fromCensus.street ?? "", spot: fromCensus };
+  if (fromMap === "failed") return fromCensus;
+  const state = stateCode(address.state);
+  const hit = fromMap.find((f) => {
+    const p = f.properties;
+    if (p.countrycode?.toUpperCase() !== "US") return false;
+    if (state && stateCode(p.state) !== state) return false;
+    if (p.type === "street") return p.osm_key === "highway" && Boolean(p.name);
+    // A house: an address point or a building, not a church or a shop that happens to have one.
+    return p.type === "house" && Boolean(p.street) && (p.osm_key === "place" || p.osm_key === "building" || !p.name);
+  });
+  if (!hit) return "none";
+  const p = hit.properties;
+  const street = (p.type === "street" ? p.name : p.street)!;
+  const sameHouse = p.type === "house" && Boolean(address.number) && p.housenumber?.toLowerCase() === address.number!.toLowerCase();
+  const spot: GeocodeResult | null = sameHouse
+    ? { lat: hit.geometry.coordinates[1], lng: hit.geometry.coordinates[0], formatted: [[p.housenumber, p.street].join(" "), p.city ?? p.county, stateCode(p.state), p.postcode].filter(Boolean).join(", "), country: "US", source: "openstreetmap", street }
+    : null;
+  return { street, spot };
+}
+
+type PhotonFeature = { geometry: { coordinates: [number, number] }; properties: Record<string, string | undefined> };
+
+/** OpenStreetMap search through komoot's public Photon server (fair use, no key): the features, or "failed". */
+async function photonFeatures(query: string, limit: number): Promise<PhotonFeature[] | "failed"> {
+  const res = await fetch(`https://photon.komoot.io/api/?${new URLSearchParams({ q: query, limit: String(limit) })}`, {
+    headers: { Accept: "application/json", "User-Agent": "Crewtavo (https://github.com/jviars/crewtavo)" },
+    signal: AbortSignal.timeout(5_000),
+  }).catch(() => null);
+  if (!res?.ok) return "failed";
+  const body = (await res.json().catch(() => null)) as { features?: PhotonFeature[] } | null;
+  return Array.isArray(body?.features) ? body.features : "failed";
 }
 
 /** Address -> coordinates (lookUpAddress). Null when nothing matched or the geocoder didn't answer. */

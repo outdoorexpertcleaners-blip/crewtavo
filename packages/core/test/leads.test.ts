@@ -4,7 +4,7 @@
  * receptionist sends: a name as heard, "Unknown caller", an email read out. Every name here is made up.
  */
 import { describe, expect, it } from "vitest";
-import { inboundLeadDetails, inboundLeadTitle, isAiBooking, leadBrand, matchedAddressParts, oneLineAddress, readInboundLead, spokenEmail, splitStreet, tidyPersonName } from "../src/leads";
+import { addressSpellingNote, inboundLeadDetails, inboundLeadTitle, isAiBooking, leadBrand, matchedAddressParts, oneLineAddress, readInboundLead, sameStreet, spokenEmail, streetsAlike, splitStreet, tidyPersonName } from "../src/leads";
 
 describe("an inbound lead", () => {
   it("reads Zapier's fields however they were named", () => {
@@ -124,5 +124,60 @@ describe("an AI booking's address check", () => {
     expect(oneLineAddress({ line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" })).toBe("1243 Fisker Trace, Milton, GA 30004");
     expect(oneLineAddress({ line1: "1243 Fisker Trace", line2: null, city: null, region: "GA", postal_code: null })).toBe("1243 Fisker Trace, GA");
     expect(oneLineAddress({})).toBe("");
+  });
+});
+
+describe("the street on file and the street the map matched", () => {
+  it("are the same street however it's written", () => {
+    const same: Array<[string, string]> = [
+      ["1243 Fisker Trace", "FISKER TRCE"],
+      ["15745 Burdette Court, Milton", "Burdette Ct"],
+      ["15745 Burdette, Milton", "BURDETTE CT"],
+      ["10 North Main Street", "N MAIN ST"],
+      ["123 Main St", "N MAIN ST"],
+      ["10 N. Main St.", "Main Street North"],
+      ["400 Venue Way", "Venue Way"],
+      ["1243 Fisker Trace Milton GA 30004", "FISKER TRCE"],
+      ["12-14 Old Mill Rd.", "OLD MILL RD"],
+      ["100 First Street", "1ST ST"],
+      ["100 1st Street", "First Street"],
+      ["12 Saint Johns Rd", "ST JOHNS RD"],
+      ["12 St Johns Rd", "Saint Johns Road"],
+      ["5 Fort Mountain Rd", "FT MOUNTAIN RD"],
+      ["5 O'Neal Rd", "ONEAL RD"],
+      ["5 McGinnis Ferry Rd", "MC GINNIS FERRY RD"],
+      ["5 Main Terr", "MAIN TER"],
+      ["5 Hwy 9", "GA-9"],
+      ["Apt 4, 123 Main St", "MAIN ST"],
+      ["123 Main St Apt 4", "MAIN ST"],
+      ["1 Hickory Springs", "HICKORY SPGS"],
+      ["1 Eagle Overlook", "EAGLE OVLK"],
+      ["1 Ridge Rd", "RIDGE RD"],
+    ];
+    for (const [onFile, onMap] of same) expect([onFile, onMap, sameStreet(onFile, onMap)]).toEqual([onFile, onMap, true]);
+  });
+
+  it("aren't when the name is spelled another way", () => {
+    expect(sameStreet("15745 Burdett Court", "BURDETTE CT")).toBe(false);
+    expect(sameStreet("1243 Fisker Trace", "FISHER TRCE")).toBe(false);
+  });
+
+  it("count as the same when there's nothing to compare", () => {
+    expect(sameStreet("1243 Fisker Trace", null)).toBe(true);
+    expect(sameStreet(null, "FISKER TRCE")).toBe(true);
+    expect(sameStreet("", "")).toBe(true);
+  });
+
+  it("are alike when spelled nearly the same, not when it's another street altogether", () => {
+    expect(streetsAlike("15745 Burdett Court", "BURDETTE CT")).toBe(true);
+    expect(streetsAlike("1243 Fisker Trace", "Fisher Trace")).toBe(true);
+    expect(streetsAlike("1243 Fisker Trace Milton GA", "FISHER TRCE")).toBe(true);
+    expect(streetsAlike("100 Zzyzzogle Court", "Edinburgh Court")).toBe(false);
+    expect(streetsAlike("12 Oak St", "Elm St")).toBe(false);
+    expect(streetsAlike("12 Oak St", null)).toBe(false);
+  });
+
+  it("make the note that goes on the request", () => {
+    expect(addressSpellingNote("15745 Burdette Ct")).toBe('The map spells this street "15745 Burdette Ct": check the spelling with the customer.');
   });
 });

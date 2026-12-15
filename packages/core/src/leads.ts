@@ -173,6 +173,105 @@ export function matchedAddressParts(formatted: string | null | undefined): { cit
 /** What's added to an AI booking's details when the map doesn't know the street it heard. */
 export const ADDRESS_NOT_FOUND_NOTE = "Address not found on the map: check the street spelling with the customer.";
 
+/** How the note on a request starts when the map knows the street by another spelling. */
+export const ADDRESS_SPELLING_NOTE_START = "The map spells this street";
+/** The note on a request whose street the map knows by another spelling ("Burdett Court" on the map as "Burdette Ct"). */
+export const addressSpellingNote = (onMap: string) => `${ADDRESS_SPELLING_NOTE_START} "${onMap}": check the spelling with the customer.`;
+
+/** Street words written the US Postal Service's short way, so "Fisker Trace" and "FISKER TRCE" read the same. */
+const STREET_TYPES: Record<string, string> = {
+  alley: "aly", avenue: "ave", av: "ave", bend: "bnd", boulevard: "blvd", bluff: "blf", branch: "br", bridge: "brg", brook: "brk",
+  center: "ctr", circle: "cir", commons: "cmns", cove: "cv", court: "ct", courts: "cts", creek: "crk", crescent: "cres", crest: "crst",
+  crossing: "xing", drive: "dr", estates: "ests", expressway: "expy", extension: "ext", falls: "fls", ferry: "fry", field: "fld",
+  fields: "flds", forest: "frst", fork: "frk", gardens: "gdns", glen: "gln", green: "grn", grove: "grv", harbor: "hbr", haven: "hvn",
+  heights: "hts", highway: "hwy", hill: "hl", hills: "hls", hollow: "holw", junction: "jct", knoll: "knl", landing: "lndg",
+  lane: "ln", manor: "mnr", meadow: "mdw", meadows: "mdws", overlook: "ovlk", parkway: "pkwy", pkway: "pkwy", pky: "pkwy",
+  place: "pl", plaza: "plz", point: "pt", pointe: "pt", ridge: "rdg", road: "rd", run: "run", springs: "spgs", spring: "spg",
+  square: "sq", station: "sta", street: "st", summit: "smt", terrace: "ter", terr: "ter", trace: "trce", trail: "trl", tr: "trl",
+  turnpike: "tpke", valley: "vly", view: "vw", village: "vlg", vista: "vis", walk: "walk", way: "way", path: "path", pass: "pass",
+};
+/** Words that aren't the street's own name in another spelling: "Saint", "Fort", "First". */
+const NAME_WORDS: Record<string, string> = {
+  saint: "st", fort: "ft", mount: "mt", mountain: "mtn", first: "1st", second: "2nd", third: "3rd", fourth: "4th", fifth: "5th",
+  sixth: "6th", seventh: "7th", eighth: "8th", ninth: "9th", tenth: "10th",
+};
+const DIRECTIONS = new Set(["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]);
+const UNIT = /^(apt|apartment|unit|suite|ste|lot|bldg|#)$/;
+/** A numbered road ("Hwy 9", "GA-9", "US 19"): spelled too many ways to compare. */
+const NUMBERED_ROAD = /\b(hwy|highway|route|rte|sr|us|ga|state road|county road|cr)\s*-?\s*\d+/;
+
+/**
+ * A street's own name, to compare: lower case, no punctuation, house number, unit, direction
+ * (N, South…) or street type (Court, Trce…), and short words for Saint, Fort and First. "15745
+ * Burdette Court" and "BURDETTE CT" are both "burdette". The street type stays when it's all there
+ * is ("Ridge Rd": "ridge").
+ */
+function streetName(street: string): string[] {
+  const words = street.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9#]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  while (words.length > 1 && /^\d+[a-z]?$/.test(words[0]!)) words.shift();
+  const kept: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (UNIT.test(words[i]!)) {
+      i++;
+      continue;
+    }
+    if (DIRECTIONS.has(words[i]!)) continue;
+    kept.push(NAME_WORDS[words[i]!] ?? words[i]!);
+  }
+  const named = kept.filter((word) => !(word in STREET_TYPES) && !Object.values(STREET_TYPES).includes(word));
+  return named.length ? named : kept.map((word) => STREET_TYPES[word] ?? word);
+}
+
+/** The street part of an address line: before the town, skipping an "Apt 4," part in front. */
+function streetPart(line: string): string {
+  const parts = line.split(",").map((part) => part.trim()).filter(Boolean);
+  return parts.find((part) => !UNIT.test(part.toLowerCase().split(/[\s.]+/)[0] ?? "")) ?? "";
+}
+
+/**
+ * Whether the street on file is the street the map matched, spelled the same: "1243 Fisker Trace"
+ * and "FISKER TRCE" are; "15745 Burdett Court" and "BURDETTE CT" aren't. Only the street's own name
+ * counts (not its type, direction, house number or unit; "McGinnis" and "MC GINNIS" are the same),
+ * and a street line that runs on into the town ("1243 Fisker Trace Milton GA") is still the same
+ * street. True when either is missing or it's a numbered road (Hwy 9 is GA-9): nothing to compare.
+ */
+export function sameStreet(onFile: string | null | undefined, onMap: string | null | undefined): boolean {
+  const mineLine = streetPart(onFile ?? "").toLowerCase();
+  const mapLine = (onMap ?? "").toLowerCase();
+  if (NUMBERED_ROAD.test(mineLine) || NUMBERED_ROAD.test(mapLine)) return true;
+  const mine = streetName(mineLine);
+  const map = streetName(mapLine);
+  if (!mine.length || !map.length) return true;
+  if (mine.join("") === map.join("")) return true;
+  // Running on into the town: the map's whole name, then more words.
+  return mine.length > map.length && mine.slice(0, map.length).join("") === map.join("");
+}
+
+/** How many single-letter changes turn one word into the other. */
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/**
+ * Whether the map's street looks like the street on file spelled another way ("Burdett" and
+ * "Burdette", "Fisker" and "Fisher"), not another street altogether ("Zzyzzogle" and "Edinburgh"):
+ * at most about one letter in four differs.
+ */
+export function streetsAlike(onFile: string | null | undefined, onMap: string | null | undefined): boolean {
+  const mapWords = streetName((onMap ?? "").toLowerCase());
+  // A street line running on into the town: only as many words as the map's name has.
+  const mine = streetName(streetPart(onFile ?? "").toLowerCase()).slice(0, Math.max(1, mapWords.length)).join("");
+  const map = mapWords.join("");
+  if (!mine || !map) return false;
+  return editDistance(mine, map) <= Math.max(1, Math.floor(Math.max(mine.length, map.length) / 4));
+}
+
 /** The lead, read from what the other app sent; what's wrong with it in words otherwise. */
 export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Send the lead as a JSON object of fields." };

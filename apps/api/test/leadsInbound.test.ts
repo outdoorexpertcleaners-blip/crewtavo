@@ -20,6 +20,7 @@ const world = vi.hoisted(() => ({
   /** What the map says about an address, and every address it was asked about. */
   lookUp: null as unknown as (address: string) => Promise<unknown>,
   looked: [] as string[],
+  asked: [] as Array<{ query: string; number: string | null; state: string | null }>,
 }));
 vi.mock("../src/services/external", async (original) => ({
   ...(await original<typeof import("../src/services/external")>()),
@@ -27,6 +28,16 @@ vi.mock("../src/services/external", async (original) => ({
   lookUpAddress: (address: string) => {
     world.looked.push(address);
     return world.lookUp(address);
+  },
+  // The street check: what world.lookUp says, as findStreet gives it (a hit with `streetOnly` has no spot).
+  findStreet: (address: { query: string; number: string | null; state: string | null }) => {
+    world.looked.push(address.query);
+    world.asked.push(address);
+    return Promise.resolve(world.lookUp(address.query)).then((hit) => {
+      if (typeof hit === "string") return hit;
+      const { streetOnly, ...spot } = hit as Record<string, unknown> & { street?: string };
+      return { street: spot.street ?? "", spot: streetOnly ? null : spot };
+    });
   },
 }));
 vi.mock("../src/lib/supabase", async () => {
@@ -61,6 +72,7 @@ function seed(role = "owner") {
     properties: [],
   });
   world.looked = [];
+  world.asked = [];
   world.lookUp = async () => "none";
   const seen = new Map<string, Row>();
   world.db.rpc.inbound_lead = (args) => {
@@ -253,7 +265,7 @@ describe("an AI phone booking's address", () => {
     full_name: "ava testwash", phone: "+14045550185", street: "1243 Fisker Trace", state: "GA", brand: "washing",
     source: "AI receptionist", services: "House washing", external_id: "ai-booking-1",
   };
-  const MILTON = { lat: 34.13, lng: -84.3, formatted: "1243 FISKER TRCE, MILTON, GA, 30004", country: "US", source: "census" };
+  const MILTON = { lat: 34.13, lng: -84.3, formatted: "1243 FISKER TRCE, MILTON, GA, 30004", country: "US", source: "census", street: "FISKER TRCE" };
   const property = () => world.db.tables.properties![0]!;
   const details = () => String(world.db.tables.requests![0]!.details);
 
@@ -264,7 +276,7 @@ describe("an AI phone booking's address", () => {
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({
       request_id: "request-1", client_id: "client-1", duplicate: false, reference: 1001,
-      address_check: "found", address_on_file: "1243 Fisker Trace, Milton, GA 30004", client_name: "Ava Testwash",
+      address_check: "found", address_on_file: "1243 Fisker Trace, Milton, GA 30004", address_on_map: null, client_name: "Ava Testwash",
     });
     expect(world.looked).toEqual(["1243 Fisker Trace, GA"]);
     expect(property()).toMatchObject({ lat: 34.13, lng: -84.3, located_by: "census", line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" });
@@ -293,9 +305,47 @@ describe("an AI phone booking's address", () => {
     expect(world.looked).toHaveLength(1);
   });
 
+  it("the map spelling the street another way: the spot is saved, and the reply and the request say how the map spells it", async () => {
+    await withLeadKey();
+    world.lookUp = async () => ({ lat: 34.17, lng: -84.31, formatted: "15745 BURDETTE CT, MILTON, GA, 30004", country: "US", source: "census", street: "BURDETTE CT" });
+    const res = await send({ ...BOOKING, street: "15745 Burdett Court, Milton" });
+    expect(await res.json()).toMatchObject({ address_check: "different", address_on_map: "15745 Burdette Ct", address_on_file: "15745 Burdett Court, Milton, GA 30004" });
+    expect(details()).toMatch(/\nThe map spells this street "15745 Burdette Ct": check the spelling with the customer\.$/);
+    // Saved where the map put it; the street as the caller said it isn't changed.
+    expect(property()).toMatchObject({ lat: 34.17, lng: -84.31, line1: "15745 Burdett Court, Milton" });
+    // Zapier sending the same booking again: the same answer, with no new lookup and no second note.
+    const again = await send({ ...BOOKING, street: "15745 Burdett Court, Milton" });
+    expect(await again.json()).toMatchObject({ duplicate: true, address_check: "different", address_on_map: "15745 Burdette Ct" });
+    expect(world.looked).toHaveLength(1);
+    expect(details().match(/The map spells/g)).toHaveLength(1);
+  });
+
+  it("a street-wide match (OpenStreetMap's, no house): compared the same way, but no spot is kept", async () => {
+    await withLeadKey();
+    world.lookUp = async () => ({ lat: 34.17, lng: -84.31, formatted: "Burdette Court", country: "US", source: "openstreetmap", street: "Burdette Court", streetOnly: true });
+    expect(await (await send({ ...BOOKING, street: "15745 Burdett Court, Milton" })).json()).toMatchObject({ address_check: "different", address_on_map: "15745 Burdette Court" });
+    expect(property()).toMatchObject({ lat: null, lng: null });
+    expect(world.asked).toEqual([{ query: "15745 Burdett Court, Milton, GA", number: "15745", state: "GA" }]);
+    seed();
+    await withLeadKey();
+    world.lookUp = async () => ({ lat: 34.17, lng: -84.31, formatted: "Burdette Court", country: "US", source: "openstreetmap", street: "Burdette Court", streetOnly: true });
+    expect(await (await send({ ...BOOKING, street: "15745 Burdette Ct, Milton" })).json()).toMatchObject({ address_check: "found", address_on_map: null });
+    expect(details()).not.toContain("The map spells");
+    expect(property()).toMatchObject({ lat: null });
+  });
+
+  it("the map's nearest street being another street altogether: not found, and nothing is kept", async () => {
+    await withLeadKey();
+    world.lookUp = async () => ({ lat: 34.1, lng: -84.3, formatted: "100 Edinburgh Court, Milton, GA, 30004", country: "US", source: "openstreetmap", street: "Edinburgh Court" });
+    expect(await (await send({ ...BOOKING, street: "100 Zzyzzogle Court, Milton, GA 30004", state: undefined })).json()).toMatchObject({ address_check: "not_found", address_on_map: null });
+    expect(details()).toContain("Address not found on the map");
+    expect(details()).not.toContain("The map spells");
+    expect(property()).toMatchObject({ lat: null, lng: null });
+  });
+
   it("a street named after its town still gets the town filled in", async () => {
     await withLeadKey();
-    world.lookUp = async () => ({ ...MILTON, formatted: "12 ROSWELL RD, ROSWELL, GA, 30075" });
+    world.lookUp = async () => ({ ...MILTON, formatted: "12 ROSWELL RD, ROSWELL, GA, 30075", street: "ROSWELL RD" });
     const res = await send({ ...BOOKING, street: "12 Roswell Rd" });
     expect(await res.json()).toMatchObject({ address_check: "found", address_on_file: "12 Roswell Rd, Roswell, GA 30075" });
   });
