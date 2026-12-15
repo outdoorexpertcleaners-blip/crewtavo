@@ -625,9 +625,22 @@ export interface AcceptedQuote {
 /** What's left to do with an accepted quote: make it a job, book the job, or nothing (it's off the card). */
 export type AcceptedNext = "convert" | "schedule";
 
+/**
+ * Whether an accepted quote is the app's own: made in the app, or brought in from Customer Factor or
+ * GoHighLevel and approved in the app since (it then has an approval record). The 767 approved CF
+ * estimates (and GHL's won deals) are history: their jobs live in CF. The rule the Accepted card's
+ * database filter (glance/data.ts ACCEPTED_FILTER) means, checked again on the rows it sends.
+ */
+export const isAppAccepted = (q: Pick<AcceptedQuote, "sourceId" | "signedInApp">): boolean => !isImportedQuote(q.sourceId) || q.signedInApp;
+
+/**
+ * The app's own accepted quotes among `quotes` (isAppAccepted): a safety net under the database
+ * filter, so a filter that lets imported quotes through still can't put them on the card.
+ */
+export const appAccepted = <Q extends Pick<AcceptedQuote, "sourceId" | "signedInApp">>(quotes: readonly Q[]): Q[] => quotes.filter(isAppAccepted);
+
 export function acceptedNext(q: Pick<AcceptedQuote, "status" | "sourceId" | "signedInApp" | "changeOrder" | "job">): AcceptedNext | null {
-  // The 767 approved Customer Factor estimates (and GHL's won deals) are history: their jobs live in CF.
-  if (isImportedQuote(q.sourceId) && !q.signedInApp) return null;
+  if (!isAppAccepted(q)) return null;
   if (q.changeOrder) return null;
   if (q.status === "approved") return "convert";
   if (q.status === "converted" && q.job && q.job.open && !q.job.scheduled) return "schedule";

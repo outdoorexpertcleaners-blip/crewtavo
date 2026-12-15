@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   acceptedNext,
+  appAccepted,
   acceptedQuotes,
   acceptedWhen,
   addMonths,
@@ -30,6 +31,7 @@ import {
   goalFor,
   groupSchedule,
   inBrand,
+  isAppAccepted,
   isImportedQuote,
   leadsOn,
   moneyOwed,
@@ -508,6 +510,29 @@ describe("accepted quotes", () => {
     expect(acceptedNext(accepted({ sourceId: "cf:est:C12:2026-03-01", signedInApp: true }))).toBe("convert");
     // The app's own quotes count however they were approved.
     expect(acceptedNext(accepted({ signedInApp: false }))).toBe("convert");
+  });
+
+  it("drops imported quotes the database filter lets through, keeping the app's own and those approved in the app", () => {
+    // As if ACCEPTED_FILTER misbehaved and sent back the whole import with the app's own quotes.
+    const rows = [
+      accepted({ id: "app", acceptedAt: at("2026-12-01") }),
+      accepted({ id: "app-unsigned", signedInApp: false }),
+      accepted({ id: "other-import", sourceId: "jobber:q1", signedInApp: false }),
+      accepted({ id: "cf-approved-here", sourceId: "cf:est:C9:2026-11-01", signedInApp: true, acceptedAt: at("2026-12-02") }),
+      ...Array.from({ length: 50 }, (_, i) => accepted({ id: `cf${i}`, sourceId: `cf:est:C${i}:2025-05-01`, signedInApp: false, acceptedAt: at("2026-12-13") })),
+      accepted({ id: "cf-job", sourceId: "cf:est:C77:2025-06-01", signedInApp: false, status: "converted", job: { id: "j", number: 1, open: true, scheduled: false } }),
+      accepted({ id: "ghl", sourceId: "ghl:deal:abc", signedInApp: false, acceptedAt: at("2026-12-13") }),
+    ];
+    expect(isAppAccepted({ sourceId: "cf:est:C1:2025-05-01", signedInApp: false })).toBe(false);
+    expect(isAppAccepted({ sourceId: "ghl:deal:abc", signedInApp: false })).toBe(false);
+    expect(isAppAccepted({ sourceId: "cf:est:C1:2025-05-01", signedInApp: true })).toBe(true);
+    expect(isAppAccepted({ sourceId: null, signedInApp: false })).toBe(true);
+    expect(appAccepted(rows).map((r) => r.id)).toEqual(["app", "app-unsigned", "other-import", "cf-approved-here"]);
+    const card = acceptedQuotes(rows, "both");
+    expect(card.count).toBe(4);
+    expect(card.rows.map((r) => r.id)).not.toContain("ghl");
+    expect(card.rows.every((r) => !r.id.startsWith("cf") || r.id === "cf-approved-here")).toBe(true);
+    expect(card.toSchedule).toBe(0);
   });
 
   it("lists the newest first, for the brand, with the count and what they're worth", () => {

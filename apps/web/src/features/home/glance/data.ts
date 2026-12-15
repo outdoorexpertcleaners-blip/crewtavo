@@ -17,7 +17,7 @@
  * Everything is the business's own day in its time zone.
  */
 import { BRANDS, quoteBrand, requestBrand, type Brand } from "@crewtavo/core/pipeline";
-import { addMonths, brandOfWords, DEFAULT_LAYOUT, depositState, IMPORTED_QUOTE_PREFIXES, isBrandChoice, OPEN_LEAD, readLayout, type AcceptedQuote, type BrandChoice, type CalendarItem, type FollowUpQuote, type HomeLayout, type Lead, type OwedInvoice, type ScheduleVisit } from "@crewtavo/core/homeDashboard";
+import { addMonths, appAccepted, brandOfWords, DEFAULT_LAYOUT, depositState, IMPORTED_QUOTE_PREFIXES, isBrandChoice, OPEN_LEAD, readLayout, type AcceptedQuote, type BrandChoice, type CalendarItem, type FollowUpQuote, type HomeLayout, type Lead, type OwedInvoice, type ScheduleVisit } from "@crewtavo/core/homeDashboard";
 import { isDealQuote, pastClients } from "@crewtavo/core/salesDates";
 import { addDays, localDate, zonedTimeToUtc } from "@crewtavo/core/time";
 import type { Json } from "@crewtavo/core/database";
@@ -26,7 +26,7 @@ import { billsByVisit, monthlyPlan, visitDay } from "@crewtavo/core/jobBilling";
 import { CREDIT_LOOKBACK_DAYS, latestJobCrew, type CreditReview, type CrewVisit, type ReviewSource } from "@crewtavo/core/reviewCredits";
 import { api, supabase, unwrap } from "@/lib/api";
 import { formatMoney, formatMoneyCents } from "@/lib/format";
-import { everyRow } from "@/lib/paging";
+import { everyRow, firstRows } from "@/lib/paging";
 import { can, hasRole, type Session } from "@/lib/session";
 import { loadPastClientInputs } from "../../pipeline/history";
 import { listPrice, withOptionLines } from "../../quotes/options";
@@ -277,22 +277,35 @@ export type AcceptedData = AcceptedQuote[];
 export const ACCEPTED_FILTER = `source_id.is.null,and(${IMPORTED_QUOTE_PREFIXES.map((p) => `source_id.not.like."${p}*"`).join(",")}),approval.not.is.null`;
 
 /**
- * Every approved quote, and every quote made into a job, of the app's own (ACCEPTED_FILTER), with
- * the job made from each (still open? a visit booked?) and whether its deposit is in. Which still
- * need the office is core acceptedQuotes'.
+ * The most accepted quotes the card reads, newest first: a cap on the database read, so a filter
+ * that misbehaves can't download the whole import. Far more than the app's own quotes that can still
+ * need the office (those made into jobs long since have their visits booked).
+ */
+export const ACCEPTED_MOST = 500;
+
+/**
+ * Every approved quote, and every quote made into a job, of the app's own (ACCEPTED_FILTER), up to
+ * ACCEPTED_MOST of the newest, with the job made from each (still open? a visit booked?) and whether
+ * its deposit is in. Which still need the office is core acceptedQuotes'.
  */
 export async function loadAccepted(companyId: string): Promise<AcceptedData> {
   const db = supabase();
-  const quotes = await everyRow(() =>
-    db
-      .from("quotes")
-      // approval->total only says the quote has an approval record, without reading the signature.
-      .select("id, number, title, status, total, brand, created_at, approved_at, converted_at, source_id, change_order_for, client_id, deposit_amount, deposit_invoice_id, signed:approval->total, client:clients(display_name), services:quote_line_items(name)")
-      .eq("company_id", companyId)
-      .eq("is_template", false)
-      .in("status", ["approved", "converted"])
-      .or(ACCEPTED_FILTER),
+  const { rows: read } = await firstRows(
+    () =>
+      db
+        .from("quotes")
+        // approval->total only says the quote has an approval record, without reading the signature.
+        .select("id, number, title, status, total, brand, created_at, approved_at, converted_at, source_id, change_order_for, client_id, deposit_amount, deposit_invoice_id, signed:approval->total, client:clients(display_name), services:quote_line_items(name)")
+        .eq("company_id", companyId)
+        .eq("is_template", false)
+        .in("status", ["approved", "converted"])
+        .or(ACCEPTED_FILTER),
+    ACCEPTED_MOST,
+    { order: [{ column: "approved_at", ascending: false, nullsFirst: false }, { column: "converted_at", ascending: false, nullsFirst: false }, { column: "created_at", ascending: false }] },
   );
+  // The same rule again on what came back (core appAccepted), before any job or invoice is looked
+  // up: should the filter let imported quotes through, they're dropped here and never reach the card.
+  const quotes = appAccepted(read.map((q) => ({ ...q, sourceId: q.source_id, signedInApp: q.signed !== null && q.signed !== undefined })));
   const converted = quotes.filter((q) => q.status === "converted").map((q) => q.id);
   const deposits = [...new Set(quotes.map((q) => q.deposit_invoice_id).filter((id): id is string => Boolean(id)))];
   const jobs = new Map<string, { id: string; number: number | null; open: boolean; scheduled: boolean }>();
@@ -319,7 +332,7 @@ export async function loadAccepted(companyId: string): Promise<AcceptedData> {
     status: q.status,
     acceptedAt: q.approved_at ?? q.converted_at ?? q.created_at,
     sourceId: q.source_id,
-    signedInApp: q.signed !== null && q.signed !== undefined,
+    signedInApp: q.signedInApp,
     changeOrder: q.change_order_for !== null,
     job: jobs.get(q.id) ?? null,
     // Invoices are the owner's and the office's with the invoices area: for anyone else a deposit
