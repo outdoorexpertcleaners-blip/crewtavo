@@ -10,8 +10,10 @@
  *                                  services, external_id (Facebook's lead id, or the AI call's own id),
  *                                  email read out on a call ("ava at gmail dot com"). Field names are read
  *                                  loosely (core/leads.ts), and any other field comes along as an
- *                                  answer. Returns {request_id, client_id, duplicate}: the same
- *                                  external_id again makes nothing and returns the first one.
+ *                                  answer. Returns {request_id, client_id, duplicate, reference}: the
+ *                                  same external_id again makes nothing and returns the first one.
+ *                                  An AI phone booking (external_id "ai-booking-…") also gets back
+ *                                  address_check, address_on_file and client_name (see below).
  *   GET    /api/leads/key          whether the business has a lead key, its last 4 characters, when it was last used
  *   POST   /api/leads/key          a new key (any old one stops working), shown this once
  *   DELETE /api/leads/key          turns the key off
@@ -29,12 +31,25 @@
  * is added as a contact on that client and named on the request, anyone else is a new client of
  * their own with the name they gave, so a quote can go straight to them (public.inbound_lead,
  * 202612140006001_inbound_lead_caller_name.sql). An email sent along fills in a client's email
- * when they have none; one they have is never changed. The key only adds leads:
+ * when they have none; one they have is never changed.
+ *
+ * An estimate the AI receptionist booked (external_id "ai-booking-…", Zapier's oe-wash-ai-booking)
+ * has its address checked on the map while Zapier waits, because a street misheard on the phone
+ * otherwise goes unnoticed until someone drives out. The reply then says, for Zapier to use:
+ *   address_check    "found" (the map knows it, and the property now has its spot), "not_found"
+ *                    (it doesn't: the request's details say to check the spelling with the
+ *                    customer), or "unknown" (no address, or the map didn't answer in time; the
+ *                    lookup then carries on in the background, as for any other lead)
+ *   address_on_file  the property's address on one line as saved, with any town, state or zip the
+ *                    map filled in; null when the request has no property
+ *   client_name      the client's name as saved
+ * Other leads are looked up in the background as before, and their reply is unchanged. The key only adds leads:
  * it reads nothing, and is never accepted anywhere else. Only its SHA-256 hash is kept. Owners and
  * admins make it and turn it off.
  */
 import { ADMINS } from "@crewtavo/core";
-import { inboundLeadDetails, inboundLeadTitle, readInboundLead } from "@crewtavo/core/leads";
+import { ADDRESS_NOT_FOUND_NOTE, inboundLeadDetails, inboundLeadTitle, isAiBooking, matchedAddressParts, oneLineAddress, readInboundLead } from "@crewtavo/core/leads";
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../env";
@@ -43,9 +58,12 @@ import { kickAutomations, runInBackground } from "../lib/background";
 import { toBase64Url } from "../lib/crypto";
 import { asJson, dbError, HttpError } from "../lib/http";
 import { allow } from "../lib/limit";
+import { reportError } from "../lib/monitoring";
 import { sha256Hex } from "../lib/recovery";
-import { adminClient } from "../lib/supabase";
+import { adminClient, type Db } from "../lib/supabase";
 import { clientIp } from "../lib/visitor";
+import { lookUpAddress, type AddressLookup } from "../services/external";
+import { addressOf, saveLocation } from "../services/properties";
 import { draftArrivedRequest } from "../services/quoteDrafts";
 import { geocodeLater } from "./public";
 
@@ -57,6 +75,12 @@ export const LEAD_KEY_PREFIX = "oel_";
 const WRONG_KEYS_PER_HOUR = 30;
 /** Leads a business may take in an hour: far past a busy ad, and a stop to a Zap gone wrong. */
 const LEADS_PER_HOUR = 300;
+
+/**
+ * How long an AI booking's address lookup is waited for before replying. Zapier's call gives up at
+ * 15 seconds, and the free Census geocoder usually answers in one or two.
+ */
+export const ADDRESS_CHECK_MS = 6000;
 
 const isLeadKey = (token: string | null): token is string => Boolean(token?.startsWith(LEAD_KEY_PREFIX));
 
@@ -106,13 +130,120 @@ leadsInbound.post("/leads/inbound", withLeadKey, async (c) => {
   if (error) throw dbError(error);
   const made = data as { request_id: string; client_id: string; property_id: string | null; number: number | null; duplicate: boolean; new_property: boolean };
   await admin.from("lead_keys").update({ last_used_at: new Date().toISOString() }).eq("id", c.var.leadKeyId!);
-  if (made.duplicate) return c.json({ request_id: made.request_id, client_id: made.client_id, duplicate: true, reference: made.number });
+  const aiBooking = isAiBooking(lead.externalId);
+  if (made.duplicate) {
+    const reply = { request_id: made.request_id, client_id: made.client_id, duplicate: true, reference: made.number };
+    // Zapier trying the same booking again: what's on file, without looking it up again.
+    return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, null).catch(quietly(NOTHING_ON_FILE))) } : reply);
+  }
   // What a new online request sets going (routes/public.ts): the map, the automations, a draft quote.
-  if (made.new_property && made.property_id && lead.address.line1) geocodeLater(c, made.property_id, { line1: lead.address.line1, city: lead.address.city, postal_code: lead.address.postal_code });
+  // An AI booking's address is looked up first, so a note that it wasn't found is in the details
+  // before the automations tell the office about the request.
+  // The request is made by now, so a hitch here mustn't fail the reply (Zapier would only send it again).
+  const checked = aiBooking && made.property_id ? await checkAddress(c, companyId, made.property_id, made.request_id).catch(quietly("unknown" as const)) : null;
+  if (!aiBooking && made.new_property && made.property_id && lead.address.line1) geocodeLater(c, made.property_id, { line1: lead.address.line1, city: lead.address.city, postal_code: lead.address.postal_code });
   kickAutomations(c, companyId);
   runInBackground(c, draftArrivedRequest(c.env, companyId, made.request_id));
-  return c.json({ request_id: made.request_id, client_id: made.client_id, duplicate: false, reference: made.number }, 201);
+  const reply = { request_id: made.request_id, client_id: made.client_id, duplicate: false, reference: made.number };
+  return c.json(aiBooking ? { ...reply, ...(await bookingReply(admin, companyId, made.client_id, made.property_id, checked).catch(quietly(NOTHING_ON_FILE))) } : reply, 201);
 });
+
+// ---------------------------------------------------------------------------------------------
+// An AI booking's address, checked on the map
+// ---------------------------------------------------------------------------------------------
+
+type AddressCheck = "found" | "not_found" | "unknown";
+const NOTHING_ON_FILE = { address_check: "unknown" as AddressCheck, address_on_file: null as string | null, client_name: null as string | null };
+
+/** A hitch after the request was made: reported, and the reply goes out with this instead. */
+const quietly = <T>(instead: T) => (error: unknown): T => {
+  console.error("AI booking address check failed", error);
+  reportError(error, { background: true });
+  return instead;
+};
+const PROPERTY_FIELDS = "id, line1, line2, city, region, postal_code, country, lat, lng";
+type PropertyRow = { id: string; line1: string | null; line2: string | null; city: string | null; region: string | null; postal_code: string | null; country: string | null; lat: number | null; lng: number | null };
+
+/** Whether a word (a town, a state, a zip) is already written in the street line, so it isn't added a second time. */
+const words = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
+const alreadyIn = (line1: string, value: string) => words(line1).includes(words(value));
+
+/**
+ * Looks the AI booking's property up on the map, waiting at most ADDRESS_CHECK_MS. Found: its spot is
+ * saved, and a town, state or zip it's missing is filled in from what the map matched (an address
+ * already stored is never changed). Not found: a line goes on the request's details for the office.
+ * A property already on the map (a returning client's) isn't asked about again. When the map hasn't
+ * answered in time, the same lookup finishes in the background and does the same then.
+ */
+async function checkAddress(c: Context<AppEnv>, companyId: string, propertyId: string, requestId: string): Promise<AddressCheck> {
+  const admin = adminClient(c.env);
+  const { data, error } = await admin.from("properties").select(PROPERTY_FIELDS).eq("id", propertyId).eq("company_id", companyId).maybeSingle();
+  if (error) throw dbError(error);
+  const property = data as PropertyRow | null;
+  if (!property) return "unknown";
+  if (property.lat != null && property.lng != null) return "found";
+  const { address, abroad } = addressOf(property);
+  if (address.replace(/\s+/g, " ").trim().length < 5) return "unknown";
+
+  const apply = async (found: AddressLookup): Promise<AddressCheck> => {
+    if (found === "failed") return "unknown";
+    if (found === "none") {
+      await noteOnRequest(admin, requestId, ADDRESS_NOT_FOUND_NOTE);
+      return "not_found";
+    }
+    await saveLocation(admin, propertyId, found);
+    const matched = matchedAddressParts(found.formatted);
+    const line1 = property.line1 ?? "";
+    const fill: { city?: string; region?: string; postal_code?: string } = {};
+    for (const field of ["city", "region", "postal_code"] as const) {
+      const value = matched[field];
+      if (!property[field] && value && !alreadyIn(line1, value)) fill[field] = value;
+    }
+    if (Object.keys(fill).length) {
+      const { error: fillError } = await admin.from("properties").update(fill).eq("id", propertyId);
+      if (fillError) throw dbError(fillError);
+    }
+    return "found";
+  };
+
+  const lookup = lookUpAddress(address, { world: abroad }).catch((): AddressLookup => "failed");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((done) => (timer = setTimeout(() => done("late"), ADDRESS_CHECK_MS)));
+  const found = await Promise.race([lookup, late]);
+  clearTimeout(timer);
+  if (found === "late") {
+    runInBackground(c, lookup.then(apply));
+    return "unknown";
+  }
+  return apply(found);
+}
+
+/** A line added at the end of a request's details. */
+async function noteOnRequest(admin: Db, requestId: string, note: string) {
+  const { data, error } = await admin.from("requests").select("details").eq("id", requestId).maybeSingle();
+  if (error) throw dbError(error);
+  const details = (data as { details: string | null } | null)?.details ?? "";
+  if (details.includes(note)) return;
+  const { error: saveError } = await admin.from("requests").update({ details: (details ? `${details}\n${note}` : note).slice(0, 8000) }).eq("id", requestId);
+  if (saveError) throw dbError(saveError);
+}
+
+/** What an AI booking's reply adds: the address check, the address as saved, and the client's name as saved. */
+async function bookingReply(admin: Db, companyId: string, clientId: string, propertyId: string | null, checked: AddressCheck | null) {
+  const [{ data: client, error: clientError }, { data: property, error: propertyError }] = await Promise.all([
+    admin.from("clients").select("display_name").eq("id", clientId).eq("company_id", companyId).maybeSingle(),
+    propertyId ? admin.from("properties").select(PROPERTY_FIELDS).eq("id", propertyId).eq("company_id", companyId).maybeSingle() : Promise.resolve({ data: null, error: null }),
+  ]);
+  if (clientError) throw dbError(clientError);
+  if (propertyError) throw dbError(propertyError);
+  const saved = property as PropertyRow | null;
+  const located = saved?.lat != null && saved?.lng != null;
+  return {
+    address_check: checked ?? (located ? "found" : "unknown"),
+    address_on_file: saved ? oneLineAddress(saved) || null : null,
+    client_name: (client as { display_name: string | null } | null)?.display_name ?? null,
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // The key itself (owners' and admins')

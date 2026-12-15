@@ -3,7 +3,9 @@
  * POST /api/leads/inbound, for its own business; a lead is read loosely and handed to
  * public.inbound_lead (acted out here; supabase/tests/lead_keys_test.sql tests the database's side:
  * matching by phone then email, the request, once per lead id); a lead sent twice makes nothing new;
- * and the owners' and admins' side of the key. The database is in memory (fixtures/memoryDb.ts).
+ * and the owners' and admins' side of the key; and an AI phone booking's address, checked on the map
+ * while Zapier waits (the map is acted out: found, not found, no answer in time). The database is
+ * in memory (fixtures/memoryDb.ts).
  * Every name here is made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +14,21 @@ import { sha256Hex } from "../src/lib/recovery";
 import { cfImportSkip, loadContext } from "../src/services/automations";
 import { memoryDb, type MemoryDb, type Row } from "./fixtures/memoryDb";
 
-const world = vi.hoisted(() => ({ db: null as unknown as MemoryDb, who: { sub: "viewer" } as Record<string, unknown> }));
+const world = vi.hoisted(() => ({
+  db: null as unknown as MemoryDb,
+  who: { sub: "viewer" } as Record<string, unknown>,
+  /** What the map says about an address, and every address it was asked about. */
+  lookUp: null as unknown as (address: string) => Promise<unknown>,
+  looked: [] as string[],
+}));
+vi.mock("../src/services/external", async (original) => ({
+  ...(await original<typeof import("../src/services/external")>()),
+  geocodeAddress: async () => null,
+  lookUpAddress: (address: string) => {
+    world.looked.push(address);
+    return world.lookUp(address);
+  },
+}));
 vi.mock("../src/lib/supabase", async () => {
   const { memoryClient } = await import("./fixtures/memoryDb");
   return { adminClient: () => memoryClient(() => world.db), userClient: () => memoryClient(() => world.db, () => world.who), publishableKey: () => "key" };
@@ -40,14 +56,28 @@ function seed(role = "owner") {
   world.db = memoryDb({
     memberships: [{ company_id: CO, user_id: "viewer", active: true, role, role_id: null, subcontractor_id: null }],
     companies: [{ id: CO, timezone: "America/New_York", settings: {} }, { id: OTHER, timezone: "America/New_York", settings: {} }],
-    lead_keys: [], import_keys: [], requests: [], clients: [], activity: [], notifications: [],
+    lead_keys: [], import_keys: [], requests: [], activity: [], notifications: [],
+    clients: [{ id: "client-1", company_id: CO, display_name: "Ava Testwash" }],
+    properties: [],
   });
+  world.looked = [];
+  world.lookUp = async () => "none";
   const seen = new Map<string, Row>();
   world.db.rpc.inbound_lead = (args) => {
     asked.push(args);
     const first = args.p_external_id ? seen.get(`${args.p_company}:${args.p_external_id}`) : undefined;
     if (first) return { ...first, duplicate: true, new_property: false };
-    const made = { request_id: `request-${asked.length}`, client_id: "client-1", property_id: null, number: 1000 + asked.length, duplicate: false, matched: false, new_property: false };
+    // The client's property at that street, or a new one; with no street, the client's first.
+    const address = (args.p_address ?? {}) as Row;
+    const properties = world.db.tables.properties!;
+    let property = properties.find((p) => p.client_id === "client-1" && (!address.line1 || p.line1 === address.line1));
+    const newProperty = !property && Boolean(address.line1);
+    if (newProperty) {
+      property = { id: `property-${properties.length + 1}`, company_id: args.p_company, client_id: "client-1", line1: address.line1, line2: null, city: address.city ?? null, region: address.region ?? null, postal_code: address.postal_code ?? null, country: null, lat: null, lng: null, located_by: null };
+      properties.push(property);
+    }
+    const made = { request_id: `request-${asked.length}`, client_id: "client-1", property_id: property?.id ?? null, number: 1000 + asked.length, duplicate: false, matched: false, new_property: newProperty };
+    world.db.tables.requests!.push({ id: made.request_id, company_id: args.p_company, client_id: "client-1", property_id: made.property_id, details: args.p_details });
     if (args.p_external_id) seen.set(`${args.p_company}:${args.p_external_id}`, made);
     return made;
   };
@@ -215,5 +245,117 @@ describe("automations and Customer Factor's jobs", () => {
     expect(cfImportSkip(cf!)).toMatch(/Customer Factor/);
     const own = await loadContext(admin, CO, "visit", "visit-gone", gone("job-app"));
     expect(own?.imported).toBeUndefined();
+  });
+});
+
+describe("an AI phone booking's address", () => {
+  const BOOKING = {
+    full_name: "ava testwash", phone: "+14045550185", street: "1243 Fisker Trace", state: "GA", brand: "washing",
+    source: "AI receptionist", services: "House washing", external_id: "ai-booking-1",
+  };
+  const MILTON = { lat: 34.13, lng: -84.3, formatted: "1243 FISKER TRCE, MILTON, GA, 30004", country: "US", source: "census" };
+  const property = () => world.db.tables.properties![0]!;
+  const details = () => String(world.db.tables.requests![0]!.details);
+
+  it("found on the map: the spot is saved, the missing town and zip filled in, and the reply says so", async () => {
+    await withLeadKey();
+    world.lookUp = async () => MILTON;
+    const res = await send(BOOKING);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({
+      request_id: "request-1", client_id: "client-1", duplicate: false, reference: 1001,
+      address_check: "found", address_on_file: "1243 Fisker Trace, Milton, GA 30004", client_name: "Ava Testwash",
+    });
+    expect(world.looked).toEqual(["1243 Fisker Trace, GA"]);
+    expect(property()).toMatchObject({ lat: 34.13, lng: -84.3, located_by: "census", line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" });
+    expect(details()).not.toContain("not found on the map");
+  });
+
+  it("the whole address in the street field is split before it's saved and looked up", async () => {
+    await withLeadKey();
+    world.lookUp = async () => MILTON;
+    const res = await send({ ...BOOKING, street: "1243 Fisker Trace, Milton, GA 30004", state: undefined });
+    expect(asked[0]!.p_address).toEqual({ line1: "1243 Fisker Trace", city: "Milton", region: "GA", postal_code: "30004" });
+    expect(world.looked).toEqual(["1243 Fisker Trace, Milton, GA, 30004"]);
+    expect(await res.json()).toMatchObject({ address_check: "found", address_on_file: "1243 Fisker Trace, Milton, GA 30004" });
+  });
+
+  it("not found: the request's details say to check the street with the customer", async () => {
+    await withLeadKey();
+    world.lookUp = async () => "none";
+    const res = await send({ ...BOOKING, street: "1243 Fiskar Trace, Milton, GA 30004", state: undefined });
+    expect(await res.json()).toMatchObject({ address_check: "not_found", address_on_file: "1243 Fiskar Trace, Milton, GA 30004", client_name: "Ava Testwash" });
+    expect(details()).toMatch(/\nAddress not found on the map: check the street spelling with the customer\.$/);
+    expect(property()).toMatchObject({ lat: null, lng: null });
+    // Zapier sending the same booking again: no new lookup, no second note.
+    const again = await send({ ...BOOKING, street: "1243 Fiskar Trace, Milton, GA 30004", state: undefined });
+    expect(await again.json()).toMatchObject({ duplicate: true, address_check: "unknown", address_on_file: "1243 Fiskar Trace, Milton, GA 30004" });
+    expect(world.looked).toHaveLength(1);
+  });
+
+  it("the map not answering in time: the reply doesn't wait, and the lookup finishes in the background", async () => {
+    await withLeadKey();
+    let answer: (found: unknown) => void = () => {};
+    world.lookUp = () => new Promise((done) => (answer = done));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let replied = false;
+      const pending = Promise.resolve(send({ ...BOOKING, street: "1243 Fiskar Trace, Milton, GA 30004", state: undefined })).finally(() => (replied = true));
+      // A second at a time (the key check and the database run in real time between), until it replies.
+      for (let second = 0; !replied && second < 60; second++) {
+        await new Promise((done) => setImmediate(done));
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      const res = await pending;
+      expect(res.status).toBe(201);
+      expect(await res.json()).toMatchObject({ address_check: "unknown", address_on_file: "1243 Fiskar Trace, Milton, GA 30004" });
+      expect(details()).not.toContain("not found on the map");
+    } finally {
+      vi.useRealTimers();
+    }
+    answer("none");
+    await vi.waitFor(() => expect(details()).toContain("Address not found on the map"));
+  });
+
+  it("the map not reachable: unknown, and nothing is noted", async () => {
+    await withLeadKey();
+    world.lookUp = async () => "failed";
+    expect(await (await send(BOOKING)).json()).toMatchObject({ address_check: "unknown", address_on_file: "1243 Fisker Trace, GA" });
+    expect(details()).not.toContain("not found on the map");
+  });
+
+  it("a returning client's property with no spot is looked up, and its stored address isn't changed", async () => {
+    await withLeadKey();
+    world.db.tables.properties!.push({ id: "property-old", company_id: CO, client_id: "client-1", line1: "1243 Fisker Trace", line2: null, city: "Alpharetta", region: null, postal_code: null, country: null, lat: null, lng: null, located_by: null });
+    world.lookUp = async () => MILTON;
+    const res = await send(BOOKING);
+    expect(asked[0]!.p_address).toEqual({ line1: "1243 Fisker Trace", region: "GA" });
+    expect(world.looked).toEqual(["1243 Fisker Trace, Alpharetta"]);
+    expect(await res.json()).toMatchObject({ address_check: "found", address_on_file: "1243 Fisker Trace, Alpharetta, GA 30004" });
+    expect(world.db.tables.properties![0]).toMatchObject({ id: "property-old", lat: 34.13, city: "Alpharetta", region: "GA", postal_code: "30004" });
+  });
+
+  it("a property already on the map isn't looked up again", async () => {
+    await withLeadKey();
+    world.db.tables.properties!.push({ id: "property-old", company_id: CO, client_id: "client-1", line1: "1243 Fisker Trace", line2: null, city: "Milton", region: "GA", postal_code: "30004", country: null, lat: 34.13, lng: -84.3, located_by: "census" });
+    expect(await (await send(BOOKING)).json()).toMatchObject({ address_check: "found", address_on_file: "1243 Fisker Trace, Milton, GA 30004" });
+    expect(world.looked).toEqual([]);
+  });
+
+  it("no address at all: unknown, with nothing on file", async () => {
+    await withLeadKey();
+    expect(await (await send({ ...BOOKING, street: undefined, state: undefined })).json()).toMatchObject({ address_check: "unknown", address_on_file: null, client_name: "Ava Testwash" });
+    expect(world.looked).toEqual([]);
+  });
+
+  it("other leads aren't checked while they wait, and their reply is as before", async () => {
+    await withLeadKey();
+    const res = await send({ ...FACEBOOK, street_address: "1243 Fisker Trace, Milton, GA 30004", city: undefined, zip_code: undefined });
+    expect(await res.json()).toEqual({ request_id: "request-1", client_id: "client-1", duplicate: false, reference: 1001 });
+    expect(world.looked).toEqual([]);
+    // An AI call summary (not a booking) is the same.
+    const call = await send({ ...BOOKING, external_id: "ai-call-9" });
+    expect(Object.keys(await call.json()).sort()).toEqual(["client_id", "duplicate", "reference", "request_id"]);
+    expect(world.looked).toEqual([]);
   });
 });
