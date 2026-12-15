@@ -57,3 +57,5 @@ begin
 end $$;
 revoke all on function private.backfill_sales_topic() from public;
 select private.backfill_sales_topic();
+-- Run once above; not kept.
+drop function if exists private.backfill_sales_topic();

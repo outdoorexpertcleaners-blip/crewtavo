@@ -535,6 +535,40 @@ describe("the automation engine", () => {
       expect.objectContaining({ user_id: USER, kind: "invoice_paid", title: "Invoice #2 paid", body: "Ana Smith paid $0.50.", link: "/invoices/inv-3" }),
     ]);
   });
+
+  // Only the client (or Stripe) paying or approving texts and emails the owner. A team member doing it
+  // in the app, or Claude through the connector, is the activity's actor: the notice stays "Other alerts".
+  const STAFF = "00000000-0000-4000-8000-0000000000aa";
+  const owner = { memberships: [{ user_id: USER, role: "owner", role_id: null }] };
+  const activity = (actor_id: string | null, verb: string, subject_type: string, subject_id: string) => [{ id: 41, company_id: CO, verb, subject_type, subject_id, data: {}, actor_id }];
+
+  it("saves invoice.paid as invoice_paid when the client paid, and as invoice when the office recorded it", async () => {
+    const paid = { id: "inv-4", company_id: CO, number: 3, subject: null, status: "paid", kind: "standard", total: 120, balance_due: 0, amount_paid: 120, client_id: ANA_ID, job_id: null, job: null, lines: [] };
+    const notice = rule({ trigger: "invoice.paid", actions: [{ type: "notify", roles: ["owner"], title: "Invoice #{{number}} paid", body: "{{client.name}} paid {{total}}." }] });
+    const kinds = async (actor: string | null) => {
+      const calls = engine({ rules: [notice], tables: { invoices: [paid], ...owner, activity: activity(actor, "invoice.paid", "invoice", "inv-4") } });
+      expect(await executeRun(env, adminClient(env), run({ subject_type: "invoice", subject_id: "inv-4", activity_id: 41 }), env.APP_URL!)).toBe("done");
+      return writes(calls, "POST", "notifications").flatMap((c) => c.body).map((n: Row) => n.kind);
+    };
+    expect(await kinds(null)).toEqual(["invoice_paid"]);
+    expect(await kinds(STAFF)).toEqual(["invoice"]);
+  });
+
+  it("saves quote.approved as quote_approved when the client approved, and as quote when the office or Claude did", async () => {
+    const quote = {
+      id: "q-1", company_id: CO, number: 1966, title: "House Wash", status: "approved", total: 300, tax_rate: 0, discount_amount: 0, range_low: null, range_high: null,
+      priced_on_site_at: null, exact_sent_at: null, roof_package_id: null, work_kind: null, option_id: null, client_id: ANA_ID, property_id: null,
+      package: null, property: null, promo: null, options: [], lines: [{ name: "House Wash", option_id: null, quantity: 1, unit_price: 300, taxable: false, optional: false, selected: true }],
+    };
+    const notice = rule({ trigger: "quote.approved", actions: [{ type: "notify", roles: ["owner"], title: "Quote #{{number}} approved", body: "{{client.name}} approved {{total}}." }] });
+    const kinds = async (actor: string | null) => {
+      const calls = engine({ rules: [notice], tables: { quotes: [quote], ...owner, activity: activity(actor, "quote.approved", "quote", "q-1") } });
+      expect(await executeRun(env, adminClient(env), run({ subject_type: "quote", subject_id: "q-1", activity_id: 41 }), env.APP_URL!)).toBe("done");
+      return writes(calls, "POST", "notifications").flatMap((c) => c.body).map((n: Row) => n.kind);
+    };
+    expect(await kinds(null)).toEqual(["quote_approved"]);
+    expect(await kinds(STAFF)).toEqual(["quote"]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
