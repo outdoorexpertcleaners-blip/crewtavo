@@ -10,12 +10,14 @@
  *   * targets: this month's and last month's goals and ad spend;
  *   * history: who's due to be booked again (the sales board's Rebook column), and each client's
  *     first finished job (so an old Customer Factor customer isn't a "new customer");
+ *   * accepted: the app's own approved quotes, and those made into jobs, with each one's job (still
+ *     open, a visit booked?) and whether its deposit is paid, for the Accepted card;
  *   * layout: this person's card order, hidden cards and brand switch.
  * The sums are core homeDashboard.ts's. Long lists are read a page at a time (lib/paging everyRow).
  * Everything is the business's own day in its time zone.
  */
 import { BRANDS, quoteBrand, requestBrand, type Brand } from "@crewtavo/core/pipeline";
-import { addMonths, brandOfWords, DEFAULT_LAYOUT, isBrandChoice, OPEN_LEAD, readLayout, type BrandChoice, type CalendarItem, type FollowUpQuote, type HomeLayout, type Lead, type OwedInvoice, type ScheduleVisit } from "@crewtavo/core/homeDashboard";
+import { addMonths, appAccepted, brandOfWords, DEFAULT_LAYOUT, depositState, IMPORTED_QUOTE_PREFIXES, isBrandChoice, OPEN_LEAD, readLayout, type AcceptedQuote, type BrandChoice, type CalendarItem, type FollowUpQuote, type HomeLayout, type Lead, type OwedInvoice, type ScheduleVisit } from "@crewtavo/core/homeDashboard";
 import { isDealQuote, pastClients } from "@crewtavo/core/salesDates";
 import { addDays, localDate, zonedTimeToUtc } from "@crewtavo/core/time";
 import type { Json } from "@crewtavo/core/database";
@@ -24,7 +26,7 @@ import { billsByVisit, monthlyPlan, visitDay } from "@crewtavo/core/jobBilling";
 import { CREDIT_LOOKBACK_DAYS, latestJobCrew, type CreditReview, type CrewVisit, type ReviewSource } from "@crewtavo/core/reviewCredits";
 import { api, supabase, unwrap } from "@/lib/api";
 import { formatMoney, formatMoneyCents } from "@/lib/format";
-import { everyRow } from "@/lib/paging";
+import { everyRow, firstRows } from "@/lib/paging";
 import { can, hasRole, type Session } from "@/lib/session";
 import { loadPastClientInputs } from "../../pipeline/history";
 import { listPrice, withOptionLines } from "../../quotes/options";
@@ -262,6 +264,85 @@ export async function loadMoney(companyId: string, tz: string, today: string): P
     payments: payments.map((p) => ({ amount: Number(p.amount), brand: brandOf(p.invoice?.subject, p.invoice?.job) })),
   };
 }
+
+/* ------------------------------------------------------------ Accepted */
+
+export type AcceptedData = AcceptedQuote[];
+
+/**
+ * The quote list's filter for the Accepted card: the app's own quotes (no source_id, or one that
+ * isn't Customer Factor's or GoHighLevel's), and an imported one only if it was approved in the app
+ * since (it then has an approval record). The 767 approved CF estimates never leave the database.
+ */
+export const ACCEPTED_FILTER = `source_id.is.null,and(${IMPORTED_QUOTE_PREFIXES.map((p) => `source_id.not.like."${p}*"`).join(",")}),approval.not.is.null`;
+
+/**
+ * The most accepted quotes the card reads, newest first: a cap on the database read, so a filter
+ * that misbehaves can't download the whole import. Far more than the app's own quotes that can still
+ * need the office (those made into jobs long since have their visits booked).
+ */
+export const ACCEPTED_MOST = 500;
+
+/**
+ * Every approved quote, and every quote made into a job, of the app's own (ACCEPTED_FILTER), up to
+ * ACCEPTED_MOST of the newest, with the job made from each (still open? a visit booked?) and whether
+ * its deposit is in. Which still need the office is core acceptedQuotes'.
+ */
+export async function loadAccepted(companyId: string): Promise<AcceptedData> {
+  const db = supabase();
+  const { rows: read } = await firstRows(
+    () =>
+      db
+        .from("quotes")
+        // approval->total only says the quote has an approval record, without reading the signature.
+        .select("id, number, title, status, total, brand, created_at, approved_at, converted_at, source_id, change_order_for, client_id, deposit_amount, deposit_invoice_id, signed:approval->total, client:clients(display_name), services:quote_line_items(name)")
+        .eq("company_id", companyId)
+        .eq("is_template", false)
+        .in("status", ["approved", "converted"])
+        .or(ACCEPTED_FILTER),
+    ACCEPTED_MOST,
+    { order: [{ column: "approved_at", ascending: false, nullsFirst: false }, { column: "converted_at", ascending: false, nullsFirst: false }, { column: "created_at", ascending: false }] },
+  );
+  // The same rule again on what came back (core appAccepted), before any job or invoice is looked
+  // up: should the filter let imported quotes through, they're dropped here and never reach the card.
+  const quotes = appAccepted(read.map((q) => ({ ...q, sourceId: q.source_id, signedInApp: q.signed !== null && q.signed !== undefined })));
+  const converted = quotes.filter((q) => q.status === "converted").map((q) => q.id);
+  const deposits = [...new Set(quotes.map((q) => q.deposit_invoice_id).filter((id): id is string => Boolean(id)))];
+  const jobs = new Map<string, { id: string; number: number | null; open: boolean; scheduled: boolean }>();
+  for (const part of chunks(converted)) {
+    const rows = await everyRow(() => db.from("jobs").select("id, number, status, quote_id, created_at, visits(status)").eq("company_id", companyId).in("quote_id", part));
+    // The first job made from a quote is the one; a later one (made again by hand) doesn't hide it.
+    for (const j of [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+      if (!j.quote_id || jobs.has(j.quote_id)) continue;
+      jobs.set(j.quote_id, { id: j.id, number: j.number, open: j.status === "active", scheduled: j.visits.some((v) => BOOKED.includes(v.status)) });
+    }
+  }
+  const invoices = new Map<string, { status: string; total: number; balance_due: number }>();
+  for (const part of chunks(deposits)) {
+    for (const i of unwrap(await db.from("invoices").select("id, status, total, balance_due").eq("company_id", companyId).in("id", part))) invoices.set(i.id, { status: i.status, total: Number(i.total), balance_due: Number(i.balance_due) });
+  }
+  return quotes.map((q) => ({
+    id: q.id,
+    number: q.number,
+    title: q.title,
+    client: q.client?.display_name ?? "",
+    clientId: q.client_id,
+    value: Number(q.total),
+    brand: quoteBrand({ brand: q.brand, lines: q.services }),
+    status: q.status,
+    acceptedAt: q.approved_at ?? q.converted_at ?? q.created_at,
+    sourceId: q.source_id,
+    signedInApp: q.signedInApp,
+    changeOrder: q.change_order_for !== null,
+    job: jobs.get(q.id) ?? null,
+    // Invoices are the owner's and the office's with the invoices area: for anyone else a deposit
+    // invoice reads as nothing, so the card says nothing about it rather than "not paid".
+    deposit: q.deposit_invoice_id && !invoices.has(q.deposit_invoice_id) ? "none" : depositState(q.deposit_invoice_id ? invoices.get(q.deposit_invoice_id) : null, Number(q.deposit_amount)),
+  }));
+}
+
+/** A visit that's on the calendar (or done): anything but one still to be scheduled, or cancelled. */
+const BOOKED = ["scheduled", "en_route", "in_progress", "completed"];
 
 /* ------------------------------------------------------------ Goals and ad spend */
 

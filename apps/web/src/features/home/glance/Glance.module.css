@@ -162,6 +162,19 @@ button.row:hover, a.row:hover { color: inherit; background: var(--glass-border);
 .itemRight { display: grid; justify-items: end; gap: 2px; font-variant-numeric: tabular-nums; }
 .amount { font-family: var(--num-font); font-weight: 700; color: var(--ink); }
 .late { font-size: var(--fs-12); font-weight: 700; color: var(--bad); }
+/* Accepted: the name and the quote open it; the button (Convert to job, Schedule) sits by the amount,
+   and on a phone drops under the words so the client's name keeps its room. */
+.acceptedItem a.itemMain { color: inherit; }
+.acceptedItem a.itemMain:hover { color: inherit; }
+.acceptedItem a.itemMain:hover .itemTitle { text-decoration: underline; }
+.acceptedRight { grid-auto-flow: row; gap: 6px; }
+.deposit { font-weight: 700; }
+.deposit[data-deposit="paid"] { color: var(--good); }
+.deposit[data-deposit="part"], .deposit[data-deposit="unpaid"] { color: var(--amber); }
+@media (max-width: 640px) {
+  .acceptedItem { grid-template-columns: minmax(0, 1fr); }
+  .acceptedRight { grid-auto-flow: column; justify-content: space-between; justify-items: start; align-items: center; }
+}
 .brandChip { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--radius-pill); font-size: var(--fs-11); font-weight: 700; flex: none; }
 .brandChip[data-brand="washing"] { background: var(--glance-blue-tint); color: var(--glance-blue); }
 .brandChip[data-brand="lights"] { background: var(--glance-red-tint); color: var(--glance-red); }
