@@ -73,7 +73,8 @@ export async function answerHelp(
   const result = await deps.send(env, { to: text.from, body, brand: text.line }, companyId);
   // A held text (test mode) wasn't sent and isn't kept: nothing went to anyone.
   if (result.held) return "not_sent";
-  if (result.sent) await noteTold(admin, companyId, text.from);
+  // Practice mode "sends" without a real text, so the number hasn't really been told how to stop.
+  if (result.sent && !result.id?.startsWith("practice-")) await noteTold(admin, companyId, text.from);
   await keepOnTimelines(admin, companyId, text.from, body, result, result.line ?? text.line);
   return result.sent ? "sent" : "not_sent";
 }
