@@ -1,3 +1,4 @@
+import { OPEN_REQUEST_STATUSES, onlyOpenRequest } from "@crewtavo/core/pipeline";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
@@ -13,6 +14,13 @@ import { CustomFieldInputs, customFieldsToSave, useCustomFields } from "../custo
  * Start a draft quote; the editor opens next for line items. It can start from a quote template
  * (`initialTemplate` picks one): a copy of its lines, options, sections and message for the client
  * picked (duplicate_quote), titled with the template's name unless another title is typed.
+ *
+ * When the client has exactly one open request (a lead still waiting for a quote), the quote is for
+ * it, as if made with Create quote on the request (services/sales.ts quoteFromRequest): it's linked,
+ * the request becomes Quoted and its measurements go on the quote. Otherwise the lead sat in Inbound
+ * Lead on the sales board for ever, next to its own quote. With two or more open requests we can't
+ * tell which one, so none is linked (the database does the same when such a quote is sent:
+ * 202612150001001_quotes_claim_open_request.sql).
  */
 export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null, initialTemplate = null }: { open: boolean; onClose: () => void; onCreated: (id: string) => void; initialClient?: PickedClient; initialTemplate?: string | null }) {
   const { company } = useSession();
@@ -30,6 +38,13 @@ export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null,
     queryFn: async () => unwrap(await supabase().from("quotes").select("id, title, custom_fields").eq("company_id", company.id).eq("is_template", true).order("title")),
   });
   const template = templates.data?.find((t) => t.id === templateId) ?? null;
+  const openRequests = useQuery({
+    queryKey: ["requests", company.id, "open", client?.id],
+    enabled: open && Boolean(client),
+    meta: { silent: true },
+    queryFn: async () => unwrap(await supabase().from("requests").select("id, number, title, status").eq("company_id", company.id).eq("client_id", client!.id).in("status", [...OPEN_REQUEST_STATUSES])),
+  });
+  const request = client ? onlyOpenRequest(openRequests.data ?? []) : null;
   useEffect(() => setPropertyId(null), [client?.id]);
   // "New quote from it" on a template's page opens with that template picked.
   useEffect(() => {
@@ -40,8 +55,9 @@ export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null,
     mutationFn: async () => {
       // Checked before anything is made, so a value that doesn't fit leaves no quote behind.
       const values = Object.keys(custom).length ? customFieldsToSave(fields, template?.custom_fields ?? {}, custom) : null;
+      let id: string;
       if (template) {
-        return unwrap(
+        id = unwrap(
           await supabase().rpc("duplicate_quote", {
             p_quote: template.id,
             p_client: client!.id,
@@ -50,26 +66,40 @@ export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null,
             ...(values ? { p_custom_fields: values } : {}),
           }),
         );
+        // duplicate_quote takes no request, so the copy is given it afterwards.
+        if (request) unwrap(await supabase().from("quotes").update({ request_id: request.id }).eq("id", id));
+      } else {
+        const settings = company.settings as { default_tax_rate?: number; quote_valid_days?: number };
+        id = unwrap(
+          await supabase()
+            .from("quotes")
+            .insert({
+              company_id: company.id,
+              client_id: client!.id,
+              property_id: propertyId,
+              request_id: request?.id ?? null,
+              title: title.trim(),
+              tax_rate: Number(settings.default_tax_rate ?? 0),
+              valid_until: addDaysIso(todayIn(company.timezone), Number(settings.quote_valid_days ?? 30)),
+              ...(values ? { custom_fields: values } : {}),
+            })
+            .select("id")
+            .single(),
+        ).id;
       }
-      const settings = company.settings as { default_tax_rate?: number; quote_valid_days?: number };
-      return unwrap(
-        await supabase()
-          .from("quotes")
-          .insert({
-            company_id: company.id,
-            client_id: client!.id,
-            property_id: propertyId,
-            title: title.trim(),
-            tax_rate: Number(settings.default_tax_rate ?? 0),
-            valid_until: addDaysIso(todayIn(company.timezone), Number(settings.quote_valid_days ?? 30)),
-            ...(values ? { custom_fields: values } : {}),
-          })
-          .select("id")
-          .single(),
-      ).id;
+      if (request) {
+        // As Create quote on the request does: the lead has its quote, and its measurements go on it.
+        unwrap(await supabase().from("requests").update({ status: "quoted" }).eq("id", request.id).in("status", [...OPEN_REQUEST_STATUSES]));
+        unwrap(await supabase().from("measurements").update({ quote_id: id }).eq("request_id", request.id).is("quote_id", null));
+      }
+      return id;
     },
     onSuccess: (id) => {
       queryClient.invalidateQueries({ queryKey: ["quotes", company.id] });
+      if (request) {
+        queryClient.invalidateQueries({ queryKey: ["requests", company.id] });
+        queryClient.invalidateQueries({ queryKey: ["pipeline", company.id] });
+      }
       onCreated(id);
     },
   });
@@ -96,6 +126,7 @@ export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null,
         <Field label="Client" requiredMessage="Pick a client, or type a name to add a new one.">
           <ClientPicker value={client} onChange={setClient} />
           <ClientRequired client={client} />
+          {request && <div className="muted small">For request #{request.number}: {request.title}</div>}
         </Field>
         {client && <Field label="Property"><PropertySelect clientId={client.id} value={propertyId} onChange={setPropertyId} /></Field>}
         <Field label="Title" optional={Boolean(template)} requiredMessage="Give it a title, like Driveway replacement.">

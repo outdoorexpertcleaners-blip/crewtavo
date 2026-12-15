@@ -33,12 +33,28 @@ export const isLeadStage = (s: string | null | undefined): s is LeadStage => (LE
 /** The stage's name as the board shows it. */
 export const stageLabel = (key: PipelineStage) => PIPELINE_STAGES.find((s) => s.key === key)!.label;
 
+/** A request still waiting for a quote: new, or with its assessment booked or done. */
+export const OPEN_REQUEST_STATUSES = ["new", "assessment_scheduled", "assessment_complete"] as const;
+
+export const isOpenRequest = (r: { status: string }) => (OPEN_REQUEST_STATUSES as readonly string[]).includes(r.status);
+
+/**
+ * The request a new quote for this client answers: their only open one. With none there's nothing
+ * to answer, and with two or more we can't tell which, so it's null (the office can make the quote
+ * from the request itself). The database does the same when a quote without a request is sent
+ * (202612150001001_quotes_claim_open_request.sql).
+ */
+export function onlyOpenRequest<T extends { status: string }>(requests: readonly T[]): T | null {
+  const open = requests.filter(isOpenRequest);
+  return open.length === 1 ? open[0]! : null;
+}
+
 /**
  * Where a request sits, or null when it's not on the board as a lead: it has a quote (the quote
  * stands for it), became a job, or was archived.
  */
 export function requestStage(r: { status: string; stage?: string | null }): LeadStage | null {
-  if (!["new", "assessment_scheduled", "assessment_complete"].includes(r.status)) return null;
+  if (!isOpenRequest(r)) return null;
   if (isLeadStage(r.stage)) return r.stage;
   return r.status === "new" ? "inbound" : "estimate_booked";
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEAD_STAGES, PIPELINE_STAGES, isLeadStage, quoteBrand, quoteBrandKnown, quoteStage, requestBrand, requestBrandKnown, requestStage, stageLabel } from "../src/pipeline";
+import { LEAD_STAGES, PIPELINE_STAGES, isLeadStage, onlyOpenRequest, quoteBrand, quoteBrandKnown, quoteStage, requestBrand, requestBrandKnown, requestStage, stageLabel } from "../src/pipeline";
 
 describe("the sales board's stages", () => {
   it("are GoHighLevel's, in its order", () => {
@@ -102,5 +102,20 @@ describe("a brand only when something says it (for the safety lock)", () => {
     expect(requestBrandKnown({ brand: null, title: "Christmas lights for the front" })).toBe("lights");
     expect(requestBrand({ brand: null, title: "Estimate request" })).toBe("washing");
     expect(requestBrandKnown({ brand: null, title: "Estimate request" })).toBeNull();
+  });
+});
+
+describe("the request a new quote is for", () => {
+  it("is the client's only open request", () => {
+    const lead = { id: "r1", status: "new" };
+    expect(onlyOpenRequest([lead, { id: "r0", status: "quoted" }, { id: "r9", status: "archived" }])).toBe(lead);
+    expect(onlyOpenRequest([{ id: "r2", status: "assessment_scheduled" }])?.id).toBe("r2");
+    expect(onlyOpenRequest([{ id: "r3", status: "assessment_complete" }, { id: "r4", status: "converted" }])?.id).toBe("r3");
+  });
+
+  it("is none when there's no open request, or more than one", () => {
+    expect(onlyOpenRequest([])).toBeNull();
+    expect(onlyOpenRequest([{ id: "r0", status: "quoted" }])).toBeNull();
+    expect(onlyOpenRequest([{ id: "r1", status: "new" }, { id: "r2", status: "assessment_scheduled" }])).toBeNull();
   });
 });
