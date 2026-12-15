@@ -150,7 +150,7 @@ export async function findStreet(address: { query: string; number: string | null
   const street = (p.type === "street" ? p.name : p.street)!;
   const sameHouse = p.type === "house" && Boolean(address.number) && p.housenumber?.toLowerCase() === address.number!.toLowerCase();
   const spot: GeocodeResult | null = sameHouse
-    ? { lat: hit.geometry.coordinates[1], lng: hit.geometry.coordinates[0], formatted: [[p.housenumber, p.street].join(" "), p.city ?? p.county, stateCode(p.state), p.postcode].filter(Boolean).join(", "), country: "US", source: "openstreetmap", street }
+    ? { lat: hit.geometry.coordinates[1], lng: hit.geometry.coordinates[0], formatted: [[p.housenumber, p.street].join(" "), p.city, stateCode(p.state), p.postcode].filter(Boolean).join(", "), country: "US", source: "openstreetmap", street }
     : null;
   return { street, spot };
 }

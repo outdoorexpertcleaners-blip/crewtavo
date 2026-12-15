@@ -36,7 +36,7 @@
  * An estimate the AI receptionist booked (external_id "ai-booking-…", Zapier's oe-wash-ai-booking)
  * has its address checked on the map while Zapier waits, because a street misheard on the phone
  * otherwise goes unnoticed until someone drives out. The reply then says, for Zapier to use:
- *   address_check    "found" (the map knows it, and the property now has its spot), "different"
+ *   address_check    "found" (the map knows the street, and the property has its spot when the map knows the house), "different"
  *                    (the map knows the street by another spelling, "Burdett Court" as "Burdette Ct":
  *                    the property has its spot, and the request's details say to check the
  *                    spelling with the customer), "not_found" (it doesn't, and the property has a
@@ -308,7 +308,7 @@ async function bookingReply(admin: Db, companyId: string, clientId: string, prop
     const details = (request as { details: string | null } | null)?.details ?? "";
     // The map's spelling, from the note the check left ("The map spells this street "…": …").
     const spelled = details.split("\n").find((line) => line.startsWith(ADDRESS_SPELLING_NOTE_START))?.match(/"([^"]+)"/)?.[1] ?? null;
-    if (check === "different" || (!checked && located && spelled)) {
+    if (check === "different" || (!checked && spelled)) {
       check = "different";
       onMap = spelled;
     } else if (!checked && !located && details.includes(ADDRESS_NOT_FOUND_NOTE)) check = "not_found";

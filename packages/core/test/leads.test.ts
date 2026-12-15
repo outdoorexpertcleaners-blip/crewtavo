@@ -153,6 +153,9 @@ describe("the street on file and the street the map matched", () => {
       ["1 Hickory Springs", "HICKORY SPGS"],
       ["1 Eagle Overlook", "EAGLE OVLK"],
       ["1 Ridge Rd", "RIDGE RD"],
+      ["5 Lake Forest Dr", "LK FOREST DR"],
+      ["1243 Fisker Trace Johns Creek GA 30097", "FISKER TRCE"],
+      ["15745 Burdette Court Milton GA 30004", "BURDETTE CT"],
     ];
     for (const [onFile, onMap] of same) expect([onFile, onMap, sameStreet(onFile, onMap)]).toEqual([onFile, onMap, true]);
   });
@@ -160,6 +163,16 @@ describe("the street on file and the street the map matched", () => {
   it("aren't when the name is spelled another way", () => {
     expect(sameStreet("15745 Burdett Court", "BURDETTE CT")).toBe(false);
     expect(sameStreet("1243 Fisker Trace", "FISHER TRCE")).toBe(false);
+    expect(sameStreet("15745 Burdett Court Milton GA 30004", "BURDETTE CT")).toBe(false);
+  });
+
+  it("aren't when it's another kind of street, or north and south", () => {
+    expect(sameStreet("1243 Fisker Drive", "FISKER TRCE")).toBe(false);
+    expect(sameStreet("100 Bethany Bend", "Bethany Road")).toBe(false);
+    expect(sameStreet("5 Hickory Springs Dr", "Hickory Hill Drive")).toBe(false);
+    expect(sameStreet("5 North St", "SOUTH ST")).toBe(false);
+    // Spelled alike all the same: the office is asked to check.
+    expect(streetsAlike("1243 Fisker Drive", "FISKER TRCE")).toBe(true);
   });
 
   it("count as the same when there's nothing to compare", () => {

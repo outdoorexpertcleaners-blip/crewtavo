@@ -326,6 +326,8 @@ describe("an AI phone booking's address", () => {
     expect(await (await send({ ...BOOKING, street: "15745 Burdett Court, Milton" })).json()).toMatchObject({ address_check: "different", address_on_map: "15745 Burdette Court" });
     expect(property()).toMatchObject({ lat: null, lng: null });
     expect(world.asked).toEqual([{ query: "15745 Burdett Court, Milton, GA", number: "15745", state: "GA" }]);
+    // Zapier sending the same booking again: still "different", from the note.
+    expect(await (await send({ ...BOOKING, street: "15745 Burdett Court, Milton" })).json()).toMatchObject({ duplicate: true, address_check: "different", address_on_map: "15745 Burdette Court" });
     seed();
     await withLeadKey();
     world.lookUp = async () => ({ lat: 34.17, lng: -84.31, formatted: "Burdette Court", country: "US", source: "openstreetmap", street: "Burdette Court", streetOnly: true });

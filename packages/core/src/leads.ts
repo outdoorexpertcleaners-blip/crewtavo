@@ -185,7 +185,7 @@ const STREET_TYPES: Record<string, string> = {
   crossing: "xing", drive: "dr", estates: "ests", expressway: "expy", extension: "ext", falls: "fls", ferry: "fry", field: "fld",
   fields: "flds", forest: "frst", fork: "frk", gardens: "gdns", glen: "gln", green: "grn", grove: "grv", harbor: "hbr", haven: "hvn",
   heights: "hts", highway: "hwy", hill: "hl", hills: "hls", hollow: "holw", junction: "jct", knoll: "knl", landing: "lndg",
-  lane: "ln", manor: "mnr", meadow: "mdw", meadows: "mdws", overlook: "ovlk", parkway: "pkwy", pkway: "pkwy", pky: "pkwy",
+  lake: "lk", lakes: "lks", lane: "ln", manor: "mnr", meadow: "mdw", meadows: "mdws", overlook: "ovlk", parkway: "pkwy", pkway: "pkwy", pky: "pkwy",
   place: "pl", plaza: "plz", point: "pt", pointe: "pt", ridge: "rdg", road: "rd", run: "run", springs: "spgs", spring: "spg",
   square: "sq", station: "sta", street: "st", summit: "smt", terrace: "ter", terr: "ter", trace: "trce", trail: "trl", tr: "trl",
   turnpike: "tpke", valley: "vly", view: "vw", village: "vlg", vista: "vis", walk: "walk", way: "way", path: "path", pass: "pass",
@@ -197,29 +197,29 @@ const NAME_WORDS: Record<string, string> = {
 };
 const DIRECTIONS = new Set(["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]);
 const UNIT = /^(apt|apartment|unit|suite|ste|lot|bldg|#)$/;
-/** A numbered road ("Hwy 9", "GA-9", "US 19"): spelled too many ways to compare. */
-const NUMBERED_ROAD = /\b(hwy|highway|route|rte|sr|us|ga|state road|county road|cr)\s*-?\s*\d+/;
+/** A numbered road ("Hwy 9", "GA-9", "US 19"): spelled too many ways to compare. Not a state and zip ("GA 30004"). */
+const NUMBERED_ROAD = /\b(hwy|highway|route|rte|sr|us|ga|state road|county road|cr)\s*-?\s*\d{1,4}\b/;
+
+const SHORT_TYPES = new Set(Object.values(STREET_TYPES));
+const shortWord = (word: string) => NAME_WORDS[word] ?? STREET_TYPES[word] ?? word;
 
 /**
- * A street's own name, to compare: lower case, no punctuation, house number, unit, direction
- * (N, South…) or street type (Court, Trce…), and short words for Saint, Fort and First. "15745
- * Burdette Court" and "BURDETTE CT" are both "burdette". The street type stays when it's all there
- * is ("Ridge Rd": "ridge").
+ * A street, to compare: its name and its type. Lower case, no punctuation, house number or unit,
+ * short words throughout ("Saint" st, "Springs" spgs, "First" 1st). The type is the first street-type
+ * word after the name's first word, and the name is the words before it: "15745 Hickory Springs Dr"
+ * is "hickory" + spgs, "Ridge Rd" is "rdg" + rd, "Burdette" is "burdette" with no type, and a line
+ * that runs on into the town ("1243 Fisker Trace Milton GA") stops at its type. Directions (N,
+ * South…) are left out, unless they're all the name there is ("North St").
  */
-function streetName(street: string): string[] {
-  const words = street.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9#]+/g, " ").trim().split(/\s+/).filter(Boolean);
+function streetParts(street: string): { name: string[]; type: string | null } {
+  let words = street.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9#]+/g, " ").trim().split(/\s+/).filter(Boolean);
   while (words.length > 1 && /^\d+[a-z]?$/.test(words[0]!)) words.shift();
-  const kept: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    if (UNIT.test(words[i]!)) {
-      i++;
-      continue;
-    }
-    if (DIRECTIONS.has(words[i]!)) continue;
-    kept.push(NAME_WORDS[words[i]!] ?? words[i]!);
-  }
-  const named = kept.filter((word) => !(word in STREET_TYPES) && !Object.values(STREET_TYPES).includes(word));
-  return named.length ? named : kept.map((word) => STREET_TYPES[word] ?? word);
+  words = words.filter((word, i) => !UNIT.test(word) && !(i > 0 && UNIT.test(words[i - 1]!)));
+  const withoutDirections = words.filter((word) => !DIRECTIONS.has(word));
+  const named = withoutDirections.length >= 2 ? withoutDirections : words;
+  const short = named.map((word) => (DIRECTIONS.has(word) ? word[0]! : shortWord(word)));
+  const at = short.findIndex((word, i) => i > 0 && SHORT_TYPES.has(word));
+  return at < 0 ? { name: short, type: null } : { name: short.slice(0, at), type: short[at]! };
 }
 
 /** The street part of an address line: before the town, skipping an "Apt 4," part in front. */
@@ -230,21 +230,21 @@ function streetPart(line: string): string {
 
 /**
  * Whether the street on file is the street the map matched, spelled the same: "1243 Fisker Trace"
- * and "FISKER TRCE" are; "15745 Burdett Court" and "BURDETTE CT" aren't. Only the street's own name
- * counts (not its type, direction, house number or unit; "McGinnis" and "MC GINNIS" are the same),
- * and a street line that runs on into the town ("1243 Fisker Trace Milton GA") is still the same
- * street. True when either is missing or it's a numbered road (Hwy 9 is GA-9): nothing to compare.
+ * and "FISKER TRCE" are; "15745 Burdett Court" and "BURDETTE CT" aren't, nor are "Fisker Drive" and
+ * "FISKER TRCE". Its name counts, and its type when both say one (not its direction, house number
+ * or unit; "McGinnis" and "MC GINNIS" are the same). True when either is missing or it's a numbered
+ * road (Hwy 9 is GA-9): nothing to compare.
  */
 export function sameStreet(onFile: string | null | undefined, onMap: string | null | undefined): boolean {
   const mineLine = streetPart(onFile ?? "").toLowerCase();
   const mapLine = (onMap ?? "").toLowerCase();
   if (NUMBERED_ROAD.test(mineLine) || NUMBERED_ROAD.test(mapLine)) return true;
-  const mine = streetName(mineLine);
-  const map = streetName(mapLine);
-  if (!mine.length || !map.length) return true;
-  if (mine.join("") === map.join("")) return true;
-  // Running on into the town: the map's whole name, then more words.
-  return mine.length > map.length && mine.slice(0, map.length).join("") === map.join("");
+  const mine = streetParts(mineLine);
+  const map = streetParts(mapLine);
+  if (!mine.name.length || !map.name.length) return true;
+  // Another kind of street (Drive and Trace, Bend and Road) is another street; a type left off isn't.
+  if (mine.type && map.type && mine.type !== map.type) return false;
+  return mine.name.join("") === map.name.join("");
 }
 
 /** How many single-letter changes turn one word into the other. */
@@ -264,10 +264,8 @@ function editDistance(a: string, b: string): number {
  * at most about one letter in four differs.
  */
 export function streetsAlike(onFile: string | null | undefined, onMap: string | null | undefined): boolean {
-  const mapWords = streetName((onMap ?? "").toLowerCase());
-  // A street line running on into the town: only as many words as the map's name has.
-  const mine = streetName(streetPart(onFile ?? "").toLowerCase()).slice(0, Math.max(1, mapWords.length)).join("");
-  const map = mapWords.join("");
+  const mine = streetParts(streetPart(onFile ?? "").toLowerCase()).name.join("");
+  const map = streetParts((onMap ?? "").toLowerCase()).name.join("");
   if (!mine || !map) return false;
   return editDistance(mine, map) <= Math.max(1, Math.floor(Math.max(mine.length, map.length) / 4));
 }
