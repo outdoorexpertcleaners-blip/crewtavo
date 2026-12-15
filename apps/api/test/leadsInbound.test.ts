@@ -91,6 +91,22 @@ describe("a lead sent in with the lead key", () => {
     expect(world.db.tables.lead_keys![0]!.last_used_at).toBeTruthy();
   });
 
+  it("an AI receptionist call: the name the caller gave, tidied, and the email it heard", async () => {
+    await withLeadKey();
+    const res = await send({
+      full_name: "ava testwash", phone: "+14045550185", email: "ava dot testwash at gmail dot com", street: "5 Test Ln", city: "Milton", state: "GA",
+      brand: "washing", source: "AI receptionist", services: "House washing", message: "Estimate booked by the AI receptionist.", external_id: "ai-booking-1",
+    });
+    expect(res.status).toBe(201);
+    expect(asked[0]).toMatchObject({
+      p_name: "Ava Testwash", p_email: "ava.testwash@gmail.com", p_phone: "+14045550185", p_lead_source: "AI receptionist", p_title: "House washing",
+      p_address: { line1: "5 Test Ln", city: "Milton", region: "GA" }, p_external_id: "ai-booking-1",
+    });
+    // "Unknown caller" isn't a name: inbound_lead then keeps whoever has the phone, or calls a new client by it.
+    await send({ full_name: "Unknown caller", phone: "+14045550186", brand: "washing", source: "AI receptionist", external_id: "ai-call-2" });
+    expect(asked[1]).toMatchObject({ p_name: "", p_phone: "+14045550186" });
+  });
+
   it("makes nothing new for a lead it already has, and says which request it is", async () => {
     await withLeadKey();
     await send(FACEBOOK);

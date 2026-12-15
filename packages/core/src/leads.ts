@@ -5,6 +5,14 @@
  * forms' fields are (websiteForms.ts): "First Name", "first_name" and "firstName" are all the first
  * name. Any other field comes along as an answer under its own name, so a question added to the
  * Facebook form shows on the request without changing anything here.
+ *
+ * The AI phone receptionist's calls come in the same way (Zapier's oe-wash-ai-booking and
+ * oe-wash-ai-call-summary, "source": "AI receptionist"), so a few things here are for what a voice
+ * bot sends: the name as heard ("ava testwash" is written "Ava Testwash"; "Unknown caller" is no
+ * name at all), and an email read out loud ("ava dot testwash at gmail dot com" is
+ * ava.testwash@gmail.com). Which client the lead goes on, and what's done when the phone is a
+ * client's but the name isn't theirs, is public.inbound_lead's
+ * (202612140006001_inbound_lead_caller_name.sql).
  */
 import type { Brand } from "./pipeline";
 import { emailKey } from "./email";
@@ -43,7 +51,10 @@ const MAX_ANSWERS = 30;
 const MAX_VALUE = 1000;
 
 export interface InboundLead {
+  /** What the client is called when they're new: the name given, else their email or phone. */
   name: string;
+  /** The name the person gave, tidied; null when they gave none (or only "Unknown caller"). */
+  spokenName: string | null;
   email: string | null;
   phone: string | null;
   address: { line1?: string; city?: string; region?: string; postal_code?: string };
@@ -77,6 +88,40 @@ export function leadBrand(value: unknown): Brand | null {
   return null;
 }
 
+/** What a voice bot or a form sends when it has no name: not a name. */
+const NOT_A_NAME = /^(unknown( caller)?|caller|customer|lead|n\/?a|none|no name|not given|anonymous|\?+|-+)$/i;
+
+/**
+ * A person's name as it should be written. One sent all in lower case or all in capitals (as a voice
+ * bot or a hurried form often does) gets a capital at the start of each word and after a hyphen or
+ * apostrophe ("mary-jo o'brien" is Mary-Jo O'Brien); one with capitals already is left as typed,
+ * so McHugh stays McHugh. Placeholders such as "Unknown caller" are no name (null).
+ */
+export function tidyPersonName(value: unknown): string | null {
+  const raw = text(value, 120);
+  if (!raw || NOT_A_NAME.test(raw) || !/\p{L}/u.test(raw)) return null;
+  if (raw !== raw.toLowerCase() && raw !== raw.toUpperCase()) return raw;
+  return raw.toLowerCase().replace(/(^|[\s\-'’])(\p{L})/gu, (_, before: string, letter: string) => before + letter.toUpperCase());
+}
+
+/**
+ * An email address as it's read out on a call: "ava dot testwash at gmail dot com" is
+ * ava.testwash@gmail.com. One that already has its @ is only trimmed and put in lower case. Null when
+ * what's left still isn't a whole address, so a garbled one is left out rather than saved wrong.
+ */
+export function spokenEmail(value: unknown): string | null {
+  const raw = text(value, 254);
+  if (!raw) return null;
+  if (raw.includes("@")) return emailKey(raw.replace(/\s+/g, ""));
+  const said = raw.toLowerCase()
+    .replace(/\s+at\s+/g, "@")
+    .replace(/\s+dot\s+/g, ".")
+    .replace(/\s+(underscore)\s+/g, "_")
+    .replace(/\s+(dash|hyphen)\s+/g, "-")
+    .replace(/\s+/g, "");
+  return emailKey(said);
+}
+
 /** A Facebook form's field name as a label: "what_is_your_budget?" is "What is your budget?". */
 export const leadFieldLabel = (name: string) => {
   const words = name.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
@@ -101,11 +146,10 @@ export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } 
   }
   const brand = leadBrand(found.brand);
   if (!brand) return { ok: false, error: 'Say which brand the lead is for: "brand": "washing" or "lights".' };
-  const first = text(found.first, 60);
-  const last = text(found.last, 60);
-  const name = (text(found.full, 120) ?? [first, last].filter(Boolean).join(" ")).slice(0, 120);
-  const emailRaw = text(found.email, 254);
-  const email = emailKey(emailRaw);
+  const first = tidyPersonName(text(found.first, 60));
+  const last = tidyPersonName(text(found.last, 60));
+  const spokenName = (tidyPersonName(found.full) ?? ([first, last].filter(Boolean).join(" ") || null))?.slice(0, 120) ?? null;
+  const email = spokenEmail(found.email);
   const phoneRaw = text(found.phone, 30);
   const phone = phoneRaw && phoneRaw.replace(/\D/g, "").length >= 7 ? phoneRaw : null;
   if (!email && !phone) return { ok: false, error: "The lead needs a phone number or an email address." };
@@ -121,7 +165,8 @@ export function readInboundLead(body: unknown): { ok: true; lead: InboundLead } 
   return {
     ok: true,
     lead: {
-      name: name || email || phone || "Lead",
+      name: spokenName || email || phone || "Lead",
+      spokenName,
       email,
       phone,
       address,

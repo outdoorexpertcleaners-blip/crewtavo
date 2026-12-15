@@ -4,6 +4,9 @@
 -- from an online form in the brand's Inbound stage, as any online request does (so the office's
 -- "new online request" rule covers it); makes nothing the second time for the same lead id; and is
 -- the server's alone, as the key itself is (owners and admins see only its last 4 characters).
+-- And the name given (202612140006001_inbound_lead_caller_name.sql): someone else on a client's phone is
+-- a client of their own, the same family name a contact on it, a nameless client gets the name, and
+-- an email fills in one the client hasn't got but never replaces one.
 -- Every person and number here is made up.
 -- Run with scripts/test-db.sh (plain Postgres + prelude.sql). Any failed check stops with an error.
 \set ON_ERROR_STOP on
@@ -87,6 +90,65 @@ commit;
 select tlk.check((:'ada_lead'::jsonb ->> 'client_id')::uuid = :'ada', 'an archived copy on the same phone doesn''t stop the live client matching');
 select tlk.check((:'ada_mail'::jsonb ->> 'client_id')::uuid = :'ada', 'nor on the same email');
 select tlk.check((:'ola_lead'::jsonb ->> 'client_id')::uuid = :'ola', 'an archived client is still found when nobody live has the phone');
+
+\o
+\echo 'The name the caller gave (202612140006001_inbound_lead_caller_name.sql)'
+\o /dev/null
+-- Wes owns a phone (as the owner's own cell did in the test call); Pat has a phone and no email;
+-- a client called only by their number; and how names are compared.
+insert into public.clients (company_id, display_name, phone) values (:'co', 'Wes Owner', '404-555-0185') returning id as wes \gset
+insert into public.clients (company_id, display_name, phone) values (:'co', 'Pat Payne', '404-555-0186') returning id as pat \gset
+insert into public.clients (company_id, display_name, phone) values (:'co', '(404) 555-0187', '404-555-0187') returning id as nameless \gset
+select tlk.check(private.lead_name_fit('Kim Known', 'Kimberly K') = 'same' and private.lead_name_fit('Will McHugh', 'will mchue') = 'same'
+                 and private.lead_name_fit('Ada Live', 'Ada') = 'same', 'the same person, by a short name, an initial or a name misheard');
+select tlk.check(private.lead_name_fit('Pat Payne', 'Jo Payne') = 'household' and private.lead_name_fit('Pat Payne', 'Jo') = 'household',
+                 'the same family name or only another first name is the household');
+select tlk.check(private.lead_name_fit('Wes Owner', 'Ava Testwash') = 'other', 'another family name is someone else');
+select tlk.check(private.lead_name_fit('Wes Owner', 'Unknown caller') = 'no_name' and private.lead_name_fit('(404) 555-0187', 'Kay Lane') = 'unnamed'
+                 and private.lead_name_fit('kay@example.com', 'Kay Lane') = 'unnamed', 'no name given, or a client with none of their own');
+
+begin;
+set local role service_role;
+:as_server;
+select public.inbound_lead(:'co', 'Ava Testwash', 'Ava@Example.com', '+14045550185', '{"line1": "5 Test Ln", "city": "Milton"}', 'washing', 'AI receptionist',
+                           'House washing', 'Estimate booked by the AI receptionist.', '{}', 'ai-1') as ava_lead \gset
+select public.inbound_lead(:'co', 'Ava Testwash', null, '4045550185', '{}', 'washing', 'AI receptionist', null, null, '{}', 'ai-2') as ava_again \gset
+select public.inbound_lead(:'co', 'Wes Owner', null, '4045550185', '{}', 'washing', 'AI receptionist', null, null, '{}', 'ai-3') as wes_lead \gset
+select public.inbound_lead(:'co', 'Jo Payne', 'jo@example.com', '4045550186', '{"line1": "86 Payne Rd"}', 'washing', 'AI receptionist', 'Roof cleaning', 'Call back.', '{}', 'ai-4') as jo_lead \gset
+select public.inbound_lead(:'co', 'Jo Payne', 'jo.other@example.com', '4045550186', '{}', 'washing', 'AI receptionist', null, null, '{}', 'ai-5') as jo_again \gset
+select public.inbound_lead(:'co', 'Unknown caller', null, '4045550186', '{}', 'washing', 'AI receptionist', null, null, '{}', 'ai-6') as pat_lead \gset
+select public.inbound_lead(:'co', 'Kay Lane', 'kay@example.com', '4045550187', '{}', 'washing', 'AI receptionist', null, null, '{}', 'ai-7') as kay_lead \gset
+select public.inbound_lead(:'co', 'Sam S', 'other@example.com', '4045550182', '{}', 'washing', 'Facebook', null, null, '{}', 'fb-sam-2') as sam_again \gset
+commit;
+
+select (:'ava_lead'::jsonb ->> 'client_id') as ava \gset
+select tlk.check(:'ava'::uuid <> :'wes' and not (:'ava_lead'::jsonb ->> 'matched')::boolean, 'a caller with another family name on a client''s phone is a client of their own');
+select tlk.check((select display_name = 'Ava Testwash' and email = 'ava@example.com' and private.phone_match_key(phone) = '4045550185' and status = 'lead'
+                    and lead_source = 'AI receptionist' from public.clients where id = :'ava'), 'called by the name they gave, with their phone and email');
+select tlk.check((select p.line1 = '5 Test Ln' and p.client_id = :'ava'::uuid from public.properties p where p.id = (:'ava_lead'::jsonb ->> 'property_id')::uuid),
+                 'their address is their property, on the request, ready for a quote');
+select tlk.check((select client_id = :'ava'::uuid and details like '%Same phone or email as Wes Owner%' from public.requests where id = (:'ava_lead'::jsonb ->> 'request_id')::uuid),
+                 'the request is theirs, and says whose phone it is');
+select tlk.check((select display_name = 'Wes Owner' and email is null from public.clients where id = :'wes'), 'the client who has the phone is left as they were');
+select tlk.check((:'ava_again'::jsonb ->> 'client_id')::uuid = :'ava' and (:'wes_lead'::jsonb ->> 'client_id')::uuid = :'wes',
+                 'on a phone two clients share, the one whose name was given');
+
+select tlk.check((:'jo_lead'::jsonb ->> 'client_id')::uuid = :'pat' and :'jo_lead'::jsonb ->> 'name_fit' = 'household', 'the same family name is filed on the client');
+select tlk.check((select name = 'Jo Payne' and email = 'jo@example.com' and private.phone_match_key(phone) = '4045550186' and not notify_sms
+                    from public.client_contacts where id = (:'jo_lead'::jsonb ->> 'caller_contact_id')::uuid and client_id = :'pat'),
+                 'and the caller is added as a contact on it, with their email, not ticked for texts');
+select tlk.check((select title = 'Roof cleaning - Jo Payne' and details like 'Caller: Jo Payne%' and answers ->> 'Caller' = 'Jo Payne'
+                    from public.requests where id = (:'jo_lead'::jsonb ->> 'request_id')::uuid), 'the request names the caller');
+select tlk.check((select display_name = 'Pat Payne' and email = 'jo@example.com' from public.clients where id = :'pat'), 'the client keeps their name and gets the email they had none of');
+select tlk.check((:'jo_again'::jsonb ->> 'client_id')::uuid = :'pat'
+                  and (select count(*) = 1 from public.client_contacts where client_id = :'pat')
+                  and (select email = 'jo@example.com' from public.clients where id = :'pat'), 'calling again adds no second contact, and an email they have is never changed');
+select tlk.check((:'pat_lead'::jsonb ->> 'client_id')::uuid = :'pat' and :'pat_lead'::jsonb ->> 'caller_contact_id' is null, 'no name given is their client, as before');
+select tlk.check((:'kay_lead'::jsonb ->> 'client_id')::uuid = :'nameless'
+                  and (select display_name = 'Kay Lane' and email = 'kay@example.com' from public.clients where id = :'nameless'),
+                 'a client called only by their number gets the name and email given');
+select tlk.check((:'sam_again'::jsonb ->> 'client_id')::uuid = :'sam' and (select email = 'sam@example.com' from public.clients where id = :'sam'),
+                 'a client''s own email is never overwritten');
 
 \o
 \echo 'The same lead again'

@@ -1,9 +1,10 @@
 /**
  * Leads sent in by Zapier from Facebook Lead Ads (leads.ts): field names read loosely, the brand
- * required, a phone or email required, and the request's title and details. Every name here is made up.
+ * required, a phone or email required, and the request's title and details; and what the AI phone
+ * receptionist sends: a name as heard, "Unknown caller", an email read out. Every name here is made up.
  */
 import { describe, expect, it } from "vitest";
-import { inboundLeadDetails, inboundLeadTitle, leadBrand, readInboundLead } from "../src/leads";
+import { inboundLeadDetails, inboundLeadTitle, leadBrand, readInboundLead, spokenEmail, tidyPersonName } from "../src/leads";
 
 describe("an inbound lead", () => {
   it("reads Zapier's fields however they were named", () => {
@@ -42,5 +43,40 @@ describe("an inbound lead", () => {
     expect(leadBrand("Pressure washing")).toBe("washing");
     expect(leadBrand("xmas")).toBe("lights");
     expect(leadBrand("roofing")).toBeNull();
+  });
+
+  it("writes a name sent in lower case or capitals properly, and leaves one with capitals as typed", () => {
+    expect(tidyPersonName("ava testwash")).toBe("Ava Testwash");
+    expect(tidyPersonName("MARY-JO O'BRIEN")).toBe("Mary-Jo O'Brien");
+    expect(tidyPersonName("Will McHugh")).toBe("Will McHugh");
+    expect(tidyPersonName("  jo   payne ")).toBe("Jo Payne");
+    expect(tidyPersonName("Unknown caller")).toBeNull();
+    expect(tidyPersonName("unknown")).toBeNull();
+    expect(tidyPersonName("555")).toBeNull();
+    expect(tidyPersonName("")).toBeNull();
+  });
+
+  it("reads an email said out loud, and leaves out one that still isn't an address", () => {
+    expect(spokenEmail("ava dot testwash at gmail dot com")).toBe("ava.testwash@gmail.com");
+    expect(spokenEmail("jo underscore payne at example dot com")).toBe("jo_payne@example.com");
+    expect(spokenEmail(" Jo@Example.com ")).toBe("jo@example.com");
+    expect(spokenEmail("jo @ example.com")).toBe("jo@example.com");
+    expect(spokenEmail("jo at gmail")).toBeNull();
+    expect(spokenEmail("")).toBeNull();
+  });
+
+  it("an AI call: the name given, tidied; no name when it was \"Unknown caller\"; the email it heard", () => {
+    const call = readInboundLead({
+      full_name: "ava testwash", phone: "+14045550185", email: "ava dot testwash at gmail dot com", street: "5 Test Ln", city: "Milton", state: "GA",
+      brand: "washing", source: "AI receptionist", services: "House washing", external_id: "ai-booking-1",
+    });
+    expect(call.ok && call.lead).toMatchObject({
+      name: "Ava Testwash", spokenName: "Ava Testwash", email: "ava.testwash@gmail.com", phone: "+14045550185",
+      address: { line1: "5 Test Ln", city: "Milton", region: "GA" }, source: "AI receptionist", externalId: "ai-booking-1",
+    });
+    const unknown = readInboundLead({ full_name: "Unknown caller", phone: "+14045550185", brand: "washing", source: "AI receptionist" });
+    expect(unknown.ok && unknown.lead).toMatchObject({ name: "+14045550185", spokenName: null, email: null });
+    const split = readInboundLead({ first_name: "JO", last_name: "PAYNE", phone: "4045550186", brand: "washing" });
+    expect(split.ok && split.lead.spokenName).toBe("Jo Payne");
   });
 });

@@ -7,7 +7,8 @@
  *                                  first_name, last_name or full_name, phone, email, street, city,
  *                                  zip, brand ("washing" or "lights", required), source ("Facebook"
  *                                  when not sent), campaign, ad set, ad and form names, message,
- *                                  services, external_id (Facebook's lead id). Field names are read
+ *                                  services, external_id (Facebook's lead id, or the AI call's own id),
+ *                                  email read out on a call ("ava at gmail dot com"). Field names are read
  *                                  loosely (core/leads.ts), and any other field comes along as an
  *                                  answer. Returns {request_id, client_id, duplicate}: the same
  *                                  external_id again makes nothing and returns the first one.
@@ -20,7 +21,15 @@
  * what follows any new online request: the automations run (so "Tell the office about new online
  * requests" tells the office, when it's on), a draft quote when the business has them made, and the
  * address looked up on the map. Anything said to the customer goes the usual way, through the
- * automations, which keep to Settings → Sending and to which rules are on. The key only adds leads:
+ * automations, which keep to Settings → Sending and to which rules are on.
+ *
+ * The AI phone receptionist's calls come in here too (Zapier, "source": "AI receptionist"). A caller
+ * on a number a client already has, giving another person's name (a test call from the owner's
+ * cell, a spouse, a tenant), isn't filed as that client any more: someone of the same family name
+ * is added as a contact on that client and named on the request, anyone else is a new client of
+ * their own with the name they gave, so a quote can go straight to them (public.inbound_lead,
+ * 202612140006001_inbound_lead_caller_name.sql). An email sent along fills in a client's email
+ * when they have none; one they have is never changed. The key only adds leads:
  * it reads nothing, and is never accepted anywhere else. Only its SHA-256 hash is kept. Owners and
  * admins make it and turn it off.
  */
@@ -82,7 +91,8 @@ leadsInbound.post("/leads/inbound", withLeadKey, async (c) => {
   const admin = adminClient(c.env);
   const { data, error } = await admin.rpc("inbound_lead", {
     p_company: companyId,
-    p_name: lead.name,
+    // The name the person gave, or none: with none, a new client is called by their email or phone.
+    p_name: lead.spokenName ?? "",
     p_email: lead.email ?? undefined,
     p_phone: lead.phone ?? undefined,
     p_address: asJson(lead.address),
