@@ -13,7 +13,8 @@
 -- quote is for that request: it's linked, and the request becomes Quoted (or Converted, for a
 -- quote made straight into a job), as if the quote had been made from it. With no open request
 -- there's nothing to link; with two or more we can't tell which one it answers, so both stay as
--- they are for the office to sort out on the board.
+-- they are for the office to sort out on the board. Nor when the quote is for one of the client's
+-- properties and the request for another (a second address): that's a different job.
 --
 -- Left alone: a quote that already names a request (made from one: that request moved on when the
 -- quote was made, or, for a draft made by itself, moves on with drafts_leave_requests), a template,
@@ -37,16 +38,17 @@ create function private.quote_claims_open_request() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare
   v_request uuid;
+  v_property uuid;
   v_open integer;
 begin
   if coalesce(current_setting('crewtavo.quiet', true), '') = 'on' then
     return new;
   end if;
-  select (array_agg(r.id))[1], count(*) into v_request, v_open
+  select (array_agg(r.id))[1], (array_agg(r.property_id))[1], count(*) into v_request, v_property, v_open
     from public.requests r
    where r.company_id = new.company_id and r.client_id = new.client_id
      and r.status in ('new', 'assessment_scheduled', 'assessment_complete');
-  if v_open <> 1 then
+  if v_open <> 1 or (new.property_id is not null and v_property is not null and v_property <> new.property_id) then
     return new;
   end if;
   new.request_id := v_request;

@@ -118,4 +118,12 @@ describe("the request a new quote is for", () => {
     expect(onlyOpenRequest([{ id: "r0", status: "quoted" }])).toBeNull();
     expect(onlyOpenRequest([{ id: "r1", status: "new" }, { id: "r2", status: "assessment_scheduled" }])).toBeNull();
   });
+
+  it("is none when the quote is for another of the client's properties", () => {
+    const lead = { id: "r1", status: "new", property_id: "home" };
+    expect(onlyOpenRequest([lead], "second-address")).toBeNull();
+    expect(onlyOpenRequest([lead], "home")).toBe(lead);
+    expect(onlyOpenRequest([lead], null)).toBe(lead);
+    expect(onlyOpenRequest([{ id: "r2", status: "new", property_id: null }], "home")?.id).toBe("r2");
+  });
 });

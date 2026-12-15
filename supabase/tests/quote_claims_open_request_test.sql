@@ -86,6 +86,15 @@ insert into public.quotes (company_id, client_id, title) values (:'co', :'nia', 
 update public.quotes set status = 'sent', sent_at = now() where id = :'nia_q';
 select tqr.check(tqr.request_of(:'nia_q') is null and (select status = 'sent' from public.quotes where id = :'nia_q'), 'a client with no open request: the quote is sent as usual');
 
+-- ===== A request at another of the client's properties is another job =====
+insert into public.clients (company_id, display_name) values (:'co', 'Pia Twoplaces') returning id as pia \gset
+insert into public.properties (company_id, client_id, line1) values (:'co', :'pia', '1 Home Road') returning id as pia_home \gset
+insert into public.properties (company_id, client_id, line1) values (:'co', :'pia', '2 Lake Road') returning id as pia_lake \gset
+insert into public.requests (company_id, client_id, property_id, title) values (:'co', :'pia', :'pia_lake', 'Dock wash') returning id as pia_req \gset
+insert into public.quotes (company_id, client_id, property_id, title) values (:'co', :'pia', :'pia_home', 'House wash') returning id as pia_q \gset
+update public.quotes set status = 'sent', sent_at = now() where id = :'pia_q';
+select tqr.check(tqr.request_of(:'pia_q') is null and tqr.status(:'pia_req') = 'new', 'a quote for the home leaves the request for the lake house open');
+
 -- ===== A change order is for a job, not a lead =====
 insert into public.clients (company_id, display_name) values (:'co', 'Dee Changeorder') returning id as dee \gset
 insert into public.requests (company_id, client_id, title) values (:'co', :'dee', 'Window cleaning') returning id as dee_req \gset

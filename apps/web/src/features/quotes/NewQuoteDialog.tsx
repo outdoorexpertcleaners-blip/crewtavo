@@ -19,7 +19,8 @@ import { CustomFieldInputs, customFieldsToSave, useCustomFields } from "../custo
  * it, as if made with Create quote on the request (services/sales.ts quoteFromRequest): it's linked,
  * the request becomes Quoted and its measurements go on the quote. Otherwise the lead sat in Inbound
  * Lead on the sales board for ever, next to its own quote. With two or more open requests we can't
- * tell which one, so none is linked (the database does the same when such a quote is sent:
+ * tell which one, and a request for another of the client's properties is another job, so none is
+ * linked (the database does the same when such a quote is sent:
  * 202612150001001_quotes_claim_open_request.sql).
  */
 export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null, initialTemplate = null }: { open: boolean; onClose: () => void; onCreated: (id: string) => void; initialClient?: PickedClient; initialTemplate?: string | null }) {
@@ -42,9 +43,9 @@ export function NewQuoteDialog({ open, onClose, onCreated, initialClient = null,
     queryKey: ["requests", company.id, "open", client?.id],
     enabled: open && Boolean(client),
     meta: { silent: true },
-    queryFn: async () => unwrap(await supabase().from("requests").select("id, number, title, status").eq("company_id", company.id).eq("client_id", client!.id).in("status", [...OPEN_REQUEST_STATUSES])),
+    queryFn: async () => unwrap(await supabase().from("requests").select("id, number, title, status, property_id").eq("company_id", company.id).eq("client_id", client!.id).in("status", [...OPEN_REQUEST_STATUSES])),
   });
-  const request = client ? onlyOpenRequest(openRequests.data ?? []) : null;
+  const request = client ? onlyOpenRequest(openRequests.data ?? [], propertyId) : null;
   useEffect(() => setPropertyId(null), [client?.id]);
   // "New quote from it" on a template's page opens with that template picked.
   useEffect(() => {

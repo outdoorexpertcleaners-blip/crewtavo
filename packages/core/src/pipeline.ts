@@ -41,12 +41,15 @@ export const isOpenRequest = (r: { status: string }) => (OPEN_REQUEST_STATUSES a
 /**
  * The request a new quote for this client answers: their only open one. With none there's nothing
  * to answer, and with two or more we can't tell which, so it's null (the office can make the quote
- * from the request itself). The database does the same when a quote without a request is sent
- * (202612150001001_quotes_claim_open_request.sql).
+ * from the request itself). Null too when the quote is for one property and that request is for
+ * another (a client with a second address): it's a different job. The database does the same when
+ * a quote without a request is sent (202612150001001_quotes_claim_open_request.sql).
  */
-export function onlyOpenRequest<T extends { status: string }>(requests: readonly T[]): T | null {
+export function onlyOpenRequest<T extends { status: string; property_id?: string | null }>(requests: readonly T[], propertyId: string | null = null): T | null {
   const open = requests.filter(isOpenRequest);
-  return open.length === 1 ? open[0]! : null;
+  if (open.length !== 1) return null;
+  const only = open[0]!;
+  return propertyId && only.property_id && only.property_id !== propertyId ? null : only;
 }
 
 /**
