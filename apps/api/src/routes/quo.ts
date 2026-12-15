@@ -27,6 +27,7 @@ import { companyQuo, createQuoWebhook, forgetQuo, quoLines, QuoProblem, quoSigne
 import { companySending, companyTeam, saveSending } from "../lib/sending";
 import { adminClient, type Db } from "../lib/supabase";
 import { loadSecret, saveSecret } from "../integrations/tokens";
+import { answerHelp } from "../services/helpReply";
 import { receiveText } from "../services/inboundTexts";
 import { HISTORY_MONTHS_MAX, historyCursor, historyStore, importQuoHistory, type HistoryCursor } from "../services/quoHistory";
 
@@ -221,7 +222,8 @@ quo.post("/apps/quo/webhook", requireUser, requireCompany(ADMINS, "apps"), async
 
 /**
  * A text that came in through Quo, filed as any incoming text is (services/inboundTexts.ts: on the
- * client's timeline, or under Unknown numbers, with STOP honoured). While the brand of the line it
+ * client's timeline, or under Unknown numbers, with STOP honoured), and HELP answered
+ * (services/helpReply.ts). While the brand of the line it
  * came to is in test mode (Settings → Sending), a text from anyone but the test phones and the team
  * is dropped here and never kept; a line that's neither brand's counts as both. Whether it was filed.
  */
@@ -235,6 +237,13 @@ export async function receiveQuoText(env: Env, admin: Db, companyId: string, set
   const word = smsKeyword(body);
   const phrase = !word && asksToStopTexts(body);
   await receiveText(admin, { from: text.from, body, sid: text.id || null, keyword: phrase ? "stop" : word, phrase, line }, [companyId]);
+  // HELP is answered once from the line it came to (services/helpReply.ts). Never in the way of the
+  // text being filed, and never a failed webhook Quo would post again.
+  try {
+    await answerHelp(env, admin, companyId, { from: text.from, body, line });
+  } catch (error) {
+    console.error(`Couldn't answer a HELP text: ${error instanceof Error ? error.message : String(error)}`);
+  }
   return true;
 }
 

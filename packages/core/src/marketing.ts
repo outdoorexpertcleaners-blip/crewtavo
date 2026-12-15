@@ -13,6 +13,7 @@
  */
 import { triggerDef, type Action, type Condition } from "./automations";
 import { toUnits, type Amount } from "./money";
+import { phoneDisplay, phoneE164 } from "./phone";
 import { REVIEW_STOP_NOTE } from "./reviews";
 import { addDays, localDate, localTime, zonedTimeToUtc } from "./time";
 
@@ -557,6 +558,8 @@ export function askRuleUpdate(rule: AskRule | null | undefined, kind: AskRuleKin
 /** Twilio's opt-out words, the US carriers' and the FCC's (2025): the whole message is the word. */
 export const STOP_WORDS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "OPTOUT", "OPT OUT", "REVOKE"];
 export const START_WORDS = ["START", "UNSTOP", "YES"];
+/** The words that ask who's texting and how to reach them (CTIA: HELP, and INFO as carriers read it). */
+export const HELP_WORDS = ["HELP", "INFO"];
 
 /** How a text review ask or reminder ends, so the client knows how to stop them (carriers' A2P rules expect it). */
 export const STOP_LINE = "Reply STOP to opt out.";
@@ -616,14 +619,47 @@ export function addStopLine(text: string): string {
  * supabase/migrations/20261030000500_marketing_stops.sql).
  */
 export function smsKeyword(body: string | null | undefined): "stop" | "start" | null {
-  const word = (body ?? "")
+  const word = keywordOf(body);
+  if (STOP_WORDS.includes(word)) return "stop";
+  if (START_WORDS.includes(word)) return "start";
+  return null;
+}
+
+/** A text as a keyword is read: spaces before it and punctuation, symbols or emoji after it dropped, in capitals. */
+function keywordOf(body: string | null | undefined): string {
+  return (body ?? "")
     .replace(/^[ \t\n\r\f\v]+/, "")
     .replace(/[^A-Za-z0-9]+$/, "")
     .replace(/[ \t\n\r\f\v]+/g, " ")
     .replace(/[a-z]/g, (letter) => letter.toUpperCase());
-  if (STOP_WORDS.includes(word)) return "stop";
-  if (START_WORDS.includes(word)) return "start";
-  return null;
+}
+
+/**
+ * A text that is HELP (or INFO), read as smsKeyword reads STOP: the whole message is the word ("help",
+ * "Help?", " HELP!"), so "Can you help with my gutters?" isn't. Kept apart from smsKeyword, which
+ * the database reads the same way for stops (private.sms_keyword): HELP turns nothing on or off.
+ */
+export function isHelpText(body: string | null | undefined): boolean {
+  return HELP_WORDS.includes(keywordOf(body));
+}
+
+/**
+ * The answer to a HELP text (CTIA's messaging handbook and the carriers' A2P rules: the business's
+ * name, how to reach it, and how to opt out), one segment where it can be: the email is left out
+ * when it would make it two, and anything missing is left out rather than said blank.
+ */
+export function helpReplyText(brand: { name: string; phone?: string | null; email?: string | null }): string {
+  const e164 = phoneE164(brand.phone);
+  const phone = e164 ? phoneDisplay(e164) : (brand.phone ?? "").trim();
+  const email = (brand.email ?? "").trim();
+  const tail = "Msg & data rates may apply. Reply STOP to opt out.";
+  const name = brand.name.trim();
+  const say = (withEmail: boolean) => {
+    const ways = [phone && `call or text ${phone}`, withEmail && email && `email ${email}`].filter(Boolean).join(" or ");
+    return `${name}: ${ways ? `for help ${ways}.` : "thanks for your text, we'll get back to you."} ${tail}`;
+  };
+  const full = say(true);
+  return email && phone && smsSegments(full) > 1 ? say(false) : full;
 }
 
 /**

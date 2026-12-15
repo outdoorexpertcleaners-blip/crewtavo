@@ -34,6 +34,8 @@ import {
   rescheduledReminder,
   reviewSettings,
   smsKeyword,
+  isHelpText,
+  helpReplyText,
   asksToStopTexts,
   textConsentLine,
   textDisclosure,
@@ -472,6 +474,30 @@ describe("texts from clients", () => {
       ["STOP STOP", null], ["ſtop", null], ["¡STOP", null], ["stöp", null], ["stop2", null], ["OPT\u00a0OUT", null], ["\u00a0STOP", null], ["", null],
     ];
     for (const [body, word] of cases) expect(smsKeyword(body), JSON.stringify(body)).toBe(word);
+  });
+});
+
+describe("a HELP text", () => {
+  it("is the whole message HELP or INFO, read as STOP is", () => {
+    for (const body of ["HELP", "help", " Help?", "HELP!!", "info", "Info.", "\nHELP\n", "help 🙏"]) expect(isHelpText(body), body).toBe(true);
+    for (const body of ["Can you help with my gutters?", "help me", "HELP HELP", "helpful", "", null, "STOP", "ḥelp"]) expect(isHelpText(body), String(body)).toBe(false);
+  });
+
+  it("turns nothing on or off", () => {
+    for (const body of ["HELP", "INFO"]) expect(smsKeyword(body)).toBeNull();
+  });
+
+  it("is answered with the brand's name, how to reach it and how to opt out, in one segment", () => {
+    const text = helpReplyText({ name: "Outdoor Expert Cleaners", phone: "+14705675465", email: "outdoorexpertcleaners@gmail.com" });
+    expect(text).toBe("Outdoor Expert Cleaners: for help call or text (470) 567-5465 or email outdoorexpertcleaners@gmail.com. Msg & data rates may apply. Reply STOP to opt out.");
+    expect(text.length).toBeLessThanOrEqual(160);
+  });
+
+  it("leaves the email out when it would make two segments, and leaves out what's missing", () => {
+    const long = helpReplyText({ name: "Outdoor Expert Lighting of North Fulton", phone: "4703800987", email: "christmas.lights.office@outdoorexpertlighting.example.com" });
+    expect(long).toBe("Outdoor Expert Lighting of North Fulton: for help call or text (470) 380-0987. Msg & data rates may apply. Reply STOP to opt out.");
+    expect(helpReplyText({ name: "Acme", email: "hi@acme.test" })).toBe("Acme: for help email hi@acme.test. Msg & data rates may apply. Reply STOP to opt out.");
+    expect(helpReplyText({ name: "Acme" })).toBe("Acme: thanks for your text, we'll get back to you. Msg & data rates may apply. Reply STOP to opt out.");
   });
 });
 
