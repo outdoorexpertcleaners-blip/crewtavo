@@ -124,6 +124,8 @@ select tlk.check(private.lead_name_fit('Payne', 'Jo Payne') = 'same' and private
                  and private.lead_name_fit('Kimberly', 'Kim Known') = 'same' and private.lead_name_fit('McHugh', 'Will McHue') = 'same'
                  and private.lead_name_fit('Bea', 'Bea') = 'same',
                  'a client called by one name only is the same person when it''s the first or the family name given, or nearly');
+select tlk.check(private.lead_name_fit('Will', 'Ava Williams') = 'household',
+                 'a short one-word name that only starts a longer family name is someone else in the house');
 select tlk.check(private.lead_name_fit('Owner', 'Ava Testwash') = 'household' and private.lead_name_fit('Bea', 'Jo') = 'household'
                  and private.lead_name_fit('Ava Testwash', 'Test Smith') = 'other',
                  'one name that is neither is the household, as before; a real name with Test in it is still a name');

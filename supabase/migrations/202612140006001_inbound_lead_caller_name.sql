@@ -70,7 +70,10 @@ language sql immutable parallel safe set search_path = '' as $$
       case when starts_with(n.g[1], n.c[1]) or starts_with(n.c[1], n.g[1])
                 or extensions.similarity(n.g[1], n.c[1]) >= 0.4
                 or n.c[1] = n.g[cardinality(n.g)]
-                or extensions.similarity(n.c[1], n.g[cardinality(n.g)]) >= 0.4 then 'same'
+                or (extensions.similarity(n.c[1], n.g[cardinality(n.g)]) >= 0.4
+                    -- "Will" is not "Ava Williams": a short name that only starts a longer family name
+                    and not (starts_with(n.g[cardinality(n.g)], n.c[1])
+                             and length(n.g[cardinality(n.g)]) - length(n.c[1]) >= 3)) then 'same'
            else 'household' end
     when cardinality(n.g) = 1 then
       case when starts_with(n.g[1], n.c[1]) or starts_with(n.c[1], n.g[1]) then 'same' else 'household' end
