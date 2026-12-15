@@ -51,6 +51,7 @@ import { brandName, firstName as firstWord, spokenName } from "@crewtavo/core/pr
 import { inTextQuietHours, marketingOn, REFERRAL_GAP_DAYS, REVIEW_GAP_DAYS, textQuietHoursEnd, textsOffReason } from "@crewtavo/core/marketing";
 import { clientRecipients, type Recipient } from "@crewtavo/core/recipients";
 import { countsOn } from "@crewtavo/core/money";
+import { automationNoticeKind } from "@crewtavo/core/notifications";
 import type { Env } from "../env";
 import { companyAddress, companyFooter, firstName, isEmail, renderEmail } from "../lib/email";
 import { clientLink } from "../lib/links";
@@ -764,7 +765,9 @@ export async function performAction(env: Env, admin: Db, ctx: RunContext, action
       const picked = ctx.trigger === "request.created" && ctx.asked ? askedTimeLine(ctx.asked, ctx.company.timezone || "UTC") : null;
       const body = [render(action.body, office), picked].filter(Boolean).join("\n") || null;
       const { error: insertError } = await admin.from("notifications").insert(
-        people.map((p) => ({ company_id: ctx.company.id, user_id: p.user_id, kind: ctx.subject, title: title.slice(0, 300), body, link: ctx.appPath })),
+        // A quote approved, changes asked for, or an invoice paid has a kind of its own, so it can
+        // reach the owner by text and email (core SALES_NOTICES); the rest are the subject's type.
+        people.map((p) => ({ company_id: ctx.company.id, user_id: p.user_id, kind: automationNoticeKind(ctx.trigger, ctx.subject), title: title.slice(0, 300), body, link: ctx.appPath })),
       );
       if (insertError) throw new Error(insertError.message);
       return `Notified ${people.length} ${people.length === 1 ? "person" : "people"}`;

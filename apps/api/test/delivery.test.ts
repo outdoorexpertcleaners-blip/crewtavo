@@ -411,3 +411,70 @@ describe("someone who uses Crewtavo in Spanish (profiles.locale)", () => {
     expect(sent.texts()[0]!.Body).toBe("November Lawn: You're on Smith mowing: Thu Nov 12, 7:00 AM https://ops.example.com/field/visits/v1");
   });
 });
+
+describe("approved quotes and payments (topic sales)", () => {
+  /** Cal is the owner, with no choices saved: his defaults. A rule told him a client approved and paid. */
+  const approved = (extra: Row = {}) => notice({ kind: "quote_approved", title: "Quote #1966 approved", body: "Ava Testwash approved “House Wash” ($1.00).", link: "/quotes/q1", ...extra });
+  const paid = (extra: Row = {}) => notice({ kind: "invoice_paid", title: "Invoice #2 paid", body: "Ava Testwash paid $0.50.", link: "/invoices/i2", ...extra });
+  const ownerByDefault = (notifications: Row[], role = "owner") => {
+    const w = world(notifications);
+    w.tables.notification_prefs = [];
+    w.tables.memberships = [{ company_id: CO, user_id: CAL, role }];
+    return w;
+  };
+
+  it("reaches an owner who hasn't chosen by text and email, the text saying who, what and how much", async () => {
+    const w = ownerByDefault([approved()]);
+    const sent = serve(w);
+    expect(await deliverNotifications(env)).toEqual({ claimed: 1, email: 1, sms: 1, push: 1, failed: 0, held: 0 });
+    expect(sent.texts()[0]).toMatchObject({ To: "+15405550101", Body: "Quote #1966 approved: Ava Testwash approved “House Wash” ($1.00). https://ops.example.com/quotes/q1" });
+    expect(sent.emails()[0]).toMatchObject({ to: ["cal@november.test"], subject: "Quote #1966 approved" });
+    expect(sent.emails()[0]!.text).toContain("Ava Testwash approved “House Wash” ($1.00).");
+    expect(sent.emails()[0]!.text).toContain("https://ops.example.com/quotes/q1");
+    expect(w.tables.notifications![0]).toMatchObject({ delivered_at: "now", delivery: { email: "sent", sms: "sent", push: "sent" } });
+
+    const money = ownerByDefault([paid()]);
+    const again = serve(money);
+    await deliverNotifications(env);
+    expect(again.texts()[0]!.Body).toBe("Invoice #2 paid: Ava Testwash paid $0.50. https://ops.example.com/invoices/i2");
+  });
+
+  it("goes even once it's been read in the app", async () => {
+    const w = ownerByDefault([paid({ read_at: "2026-12-14T10:00:00Z" }), notice({ read_at: "2026-12-14T10:00:00Z" })]);
+    const sent = serve(w);
+    expect(await deliverNotifications(env)).toMatchObject({ claimed: 2, email: 1, sms: 1 });
+    expect(sent.texts()[0]!.Body).toContain("Invoice #2 paid");
+    expect(w.tables.notifications!.map((n) => n.delivery)).toEqual([{ email: "sent", sms: "sent", push: "sent" }, {}]);
+  });
+
+  it("goes by email and push, not text, to the office staff a rule names, until they choose", async () => {
+    const w = ownerByDefault([approved()], "office");
+    const sent = serve(w);
+    expect(await deliverNotifications(env)).toMatchObject({ email: 1, sms: 0, push: 1 });
+    expect(sent.texts()).toEqual([]);
+  });
+
+  it("follows what an owner chose", async () => {
+    const w = ownerByDefault([approved()]);
+    w.tables.notification_prefs = [{ company_id: CO, user_id: CAL, email: [], sms: ["sales"], push: [] }];
+    const sent = serve(w);
+    expect(await deliverNotifications(env)).toMatchObject({ email: 0, sms: 1, push: 0 });
+    expect(sent.emails()).toEqual([]);
+  });
+
+  it("never texts a number that asked for texts to stop, and the email still goes", async () => {
+    const w = ownerByDefault([approved()]);
+    w.tables.sms_stops = [{ company_id: CO, phone_key: "5405550101" }];
+    const sent = serve(w);
+    expect(await deliverNotifications(env)).toMatchObject({ email: 1, sms: 0, push: 1 });
+    expect(sent.texts()).toEqual([]);
+    expect(w.tables.notifications![0]).toMatchObject({ delivery_failed_at: "now", delivery: { email: "sent", sms: "failed", push: "sent" }, delivery_error: "Text: That number asked for texts to stop." });
+  });
+
+  it("texts several at once the usual way", async () => {
+    const w = ownerByDefault([approved(), paid()]);
+    const sent = serve(w);
+    await deliverNotifications(env);
+    expect(sent.texts()[0]!.Body).toBe("November Lawn: Quote #1966 approved (+1 more) https://ops.example.com/");
+  });
+});

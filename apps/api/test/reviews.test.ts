@@ -525,6 +525,16 @@ describe("the automation engine", () => {
     calls = engine({ rules: [notice], tables: { invoices: [{ ...covered, total: 15.8, amount_paid: 15.8 }] } });
     expect((await loadContext(adminClient(env), CO, "invoice", "inv-2"))!.facts.amount_paid).toBe(15.8);
   });
+
+  it("saves the paid notice as its own kind, so it reaches the owner by text and email (topic sales)", async () => {
+    const paid = { id: "inv-3", company_id: CO, number: 2, subject: null, status: "paid", kind: "standard", total: 0.5, balance_due: 0, amount_paid: 0.5, client_id: ANA_ID, job_id: null, job: null, lines: [] };
+    const notice = rule({ trigger: "invoice.paid", conditions: [{ field: "amount_paid", op: "gte", value: 0.01 }], actions: [{ type: "notify", roles: ["owner"], title: "Invoice #{{number}} paid", body: "{{client.name}} paid {{total}}." }] });
+    const calls = engine({ rules: [notice], tables: { invoices: [paid], memberships: [{ user_id: USER, role: "owner", role_id: null }] } });
+    expect(await executeRun(env, adminClient(env), run({ subject_type: "invoice", subject_id: "inv-3" }), env.APP_URL!)).toBe("done");
+    expect(writes(calls, "POST", "notifications").flatMap((c) => c.body)).toEqual([
+      expect.objectContaining({ user_id: USER, kind: "invoice_paid", title: "Invoice #2 paid", body: "Ana Smith paid $0.50.", link: "/invoices/inv-3" }),
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

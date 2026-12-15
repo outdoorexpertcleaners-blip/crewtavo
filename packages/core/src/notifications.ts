@@ -21,7 +21,11 @@ export const NOTIFICATION_TOPICS = [
   { key: "social", label: msg("Social posts"), hint: msg("Automatic posts coming up, and posts that didn't go. Email only for those that didn't") },
   // Subs only: their job offers and their pay (on by default, texts too: an offer waits for their answer).
   { key: "jobs", label: msg("My jobs"), hint: msg("Job offers, and what you're owed and paid") },
-  { key: "alerts", label: msg("Other alerts"), hint: msg("Leads handed to you, and your company's automations, like a quote being approved") },
+  // The office's own automations when a client says yes, asks for changes or pays (SALES_NOTICES):
+  // the news an owner wants on their phone right away, so owners get it by text and email too
+  // (defaultNotificationPrefs). Everyone else the rules notify gets it by email and push.
+  { key: "sales", label: msg("Approved quotes and payments"), hint: msg("A client approves a quote or asks for changes, or pays an invoice") },
+  { key: "alerts", label: msg("Other alerts"), hint: msg("Leads handed to you, and your company's other automations, like a new online request") },
   { key: "chat", label: msg("Team chat"), hint: msg("When someone @mentions you or your role") },
   // Owners and admins: Railway's warnings (services/hosting.ts) and storage nearing its limit
   // (services/storageUsage.ts), and owners: the nightly database backup failing (services/backups.ts).
@@ -35,15 +39,43 @@ export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
 
 /** Defaults until a person changes them (same as the column defaults). */
 export const DEFAULT_NOTIFICATION_PREFS: Record<NotificationChannel, NotificationTopic[]> = {
-  email: ["schedule", "jobs", "hosting", "reviews", "social"],
+  email: ["schedule", "jobs", "hosting", "reviews", "social", "sales"],
   sms: ["jobs"],
-  push: ["schedule", "client", "equipment", "subs", "jobs", "time", "alerts", "chat", "hosting", "reviews", "social"],
+  push: ["schedule", "client", "equipment", "subs", "jobs", "time", "alerts", "chat", "hosting", "reviews", "social", "sales"],
 };
 
 /**
- * notifications.kind -> topic. Automations use the subject's type (quote, invoice...) as the kind.
+ * A person's defaults until they change them: owners also get approved quotes and payments by text
+ * (they're who wants to know the moment a client says yes or pays). The database's column defaults
+ * are DEFAULT_NOTIFICATION_PREFS; an owner's row, when they have one, was given texts for it by
+ * 202612140006301_owner_sales_alerts.sql.
+ */
+export function defaultNotificationPrefs(role: string | null | undefined): Record<NotificationChannel, NotificationTopic[]> {
+  if (role !== "owner") return DEFAULT_NOTIFICATION_PREFS;
+  return { ...DEFAULT_NOTIFICATION_PREFS, sms: [...DEFAULT_NOTIFICATION_PREFS.sms, "sales"] };
+}
+
+/**
+ * The automation triggers whose "Notify" action makes a notification of its own kind, under
+ * "Approved quotes and payments" (topic sales). Every other rule's notification takes its subject's
+ * type (quote, invoice...) as its kind, as before, and comes under "Other alerts".
+ */
+export const SALES_NOTICES: Readonly<Record<string, string>> = {
+  "quote.approved": "quote_approved",
+  "quote.changes_requested": "quote_changes",
+  "invoice.paid": "invoice_paid",
+  "payment.received": "payment_received",
+};
+
+/** The kind an automation's notification is saved with: its own for SALES_NOTICES, else the subject's type. */
+export const automationNoticeKind = (trigger: string | null | undefined, subject: string) => (trigger && SALES_NOTICES[trigger]) || subject;
+
+/**
+ * notifications.kind -> topic. Automations use the subject's type (quote, invoice...) as the kind,
+ * except the SALES_NOTICES ones.
  */
 export function notificationTopic(kind: string): NotificationTopic {
+  if (Object.values(SALES_NOTICES).includes(kind)) return "sales";
   // Snow tomorrow (Apps → Crewtavo - Snow) is schedule news: the crew may be going out.
   if (kind === "snow") return "schedule";
   if (kind === "schedule" || kind === "client" || kind === "equipment" || kind === "time" || kind === "chat" || kind === "hosting" || kind === "subs" || kind === "jobs") return kind;
