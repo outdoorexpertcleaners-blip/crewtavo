@@ -51,6 +51,7 @@ import { brandName, firstName as firstWord, spokenName } from "@crewtavo/core/pr
 import { inTextQuietHours, marketingOn, REFERRAL_GAP_DAYS, REVIEW_GAP_DAYS, textQuietHoursEnd, textsOffReason } from "@crewtavo/core/marketing";
 import { clientRecipients, type Recipient } from "@crewtavo/core/recipients";
 import { countsOn } from "@crewtavo/core/money";
+import { SALES_NOTICES, automationNoticeKind } from "@crewtavo/core/notifications";
 import type { Env } from "../env";
 import { companyAddress, companyFooter, firstName, isEmail, renderEmail } from "../lib/email";
 import { clientLink } from "../lib/links";
@@ -131,6 +132,11 @@ export interface RunContext {
   campaign?: AutomatedCampaign;
   /** The run, for recording its campaign email once, and which of its actions this is (from 0). */
   run?: { id: number; activity_id: number | null; action?: number };
+  /**
+   * Who did what started the rule (the activity's actor_id): a team member in the app or Claude
+   * through the connector; null when it was the client or a server event (Stripe), or unknown.
+   */
+  actorId?: string | null;
   /** The rule waits before it acts (its delay), so its text isn't an answer to what just happened. */
   delayed?: boolean;
   /** The rule emails the client as well as texting them. */
@@ -503,8 +509,13 @@ async function withHomeLink(env: Env, ctx: RunContext, baseUrl: string | null): 
  * cancelled has that as its own {{date}} and {{time}}, since by now it has no day or is gone.
  */
 export async function withEvent(admin: Db, ctx: RunContext, trigger: string, activityId: number | null | undefined): Promise<RunContext> {
-  if ((!triggerDef(trigger)?.variables?.length && trigger !== "visit.cancelled") || activityId == null) return ctx;
-  const { data } = await admin.from("activity").select("data, actor_id").eq("company_id", ctx.company.id).eq("id", activityId).maybeSingle();
+  // A client approving or paying (SALES_NOTICES) needs only who did it: see performAction's notify.
+  const sales = Boolean(SALES_NOTICES[trigger]);
+  if ((!triggerDef(trigger)?.variables?.length && trigger !== "visit.cancelled" && !sales) || activityId == null) return ctx;
+  const { data: row } = await admin.from("activity").select("data, actor_id").eq("company_id", ctx.company.id).eq("id", activityId).maybeSingle();
+  const data = row as { data: unknown; actor_id: string | null } | null;
+  if (sales) ctx = { ...ctx, actorId: data?.actor_id ?? null };
+  if (!triggerDef(trigger)?.variables?.length && trigger !== "visit.cancelled") return ctx;
   const event = (data?.data ?? {}) as Record<string, unknown>;
   const text = (v: unknown) => (v == null ? "" : String(v));
   const amount = (v: unknown) => (v == null ? "" : money(v as number, ctx.company.currency || "USD"));
@@ -764,7 +775,12 @@ export async function performAction(env: Env, admin: Db, ctx: RunContext, action
       const picked = ctx.trigger === "request.created" && ctx.asked ? askedTimeLine(ctx.asked, ctx.company.timezone || "UTC") : null;
       const body = [render(action.body, office), picked].filter(Boolean).join("\n") || null;
       const { error: insertError } = await admin.from("notifications").insert(
-        people.map((p) => ({ company_id: ctx.company.id, user_id: p.user_id, kind: ctx.subject, title: title.slice(0, 300), body, link: ctx.appPath })),
+        // A quote approved, changes asked for, or an invoice paid has a kind of its own, so it can
+        // reach the owner by text and email (core SALES_NOTICES); the rest are the subject's type.
+        // Only when the client (or a server event like Stripe) did it: a team member approving a
+        // quote, dragging it to Won or recording cash, or Claude through the connector, has the
+        // activity's actor_id, and that notice stays the subject's type ("Other alerts").
+        people.map((p) => ({ company_id: ctx.company.id, user_id: p.user_id, kind: ctx.actorId ? ctx.subject : automationNoticeKind(ctx.trigger, ctx.subject), title: title.slice(0, 300), body, link: ctx.appPath })),
       );
       if (insertError) throw new Error(insertError.message);
       return `Notified ${people.length} ${people.length === 1 ? "person" : "people"}`;

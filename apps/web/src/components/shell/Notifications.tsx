@@ -20,7 +20,7 @@ import { translateNotice } from "@crewtavo/core/i18n/patterns";
 const inMyLanguage = <N extends { kind: string; title: string; body: string | null }>(n: N): N => translateNotice(getLocale(), n);
 
 // By notification kind, and by the first word of an activity's verb ("autopay.failed", "payment_method.expiring") or its subject.
-const ICONS: Record<string, IconName> = { quote: "quote", invoice: "invoice", request: "requests", job: "job", visit: "calendar", client: "clients", equipment: "truck", subs: "users", jobs: "job", applicant: "user", autopay: "card", payment_method: "card" };
+const ICONS: Record<string, IconName> = { quote: "quote", quote_approved: "quote", quote_changes: "quote", invoice: "invoice", invoice_paid: "invoice", payment_received: "invoice", request: "requests", job: "job", visit: "calendar", client: "clients", equipment: "truck", subs: "users", jobs: "job", applicant: "user", autopay: "card", payment_method: "card" };
 
 const subjectPath = (type: string, id: string | null) =>
   !id ? null : ({ client: `/clients/${id}`, request: `/requests/${id}`, quote: `/quotes/${id}`, job: `/jobs/${id}`, invoice: `/invoices/${id}`, equipment: `/equipment/${id}` } as Record<string, string>)[type] ?? null;

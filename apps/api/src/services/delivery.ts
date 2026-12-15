@@ -16,11 +16,18 @@
  * refusing the company's sign-in: after 2, 4, 8... minutes, 8 tries), or is failed with the reason
  * (an address or number that can't be sent to). A later try sends only by the channels still missing.
  *
+ * Approved quotes and payments (topic "sales": a client approving a quote or asking for changes, an
+ * invoice paid) go even when already read in the app, since an owner wants them on their phone
+ * whatever they were looking at, and owners get them by text and email unless they turned that off
+ * (core defaultNotificationPrefs). Their text is the notice's own words: "Quote #1966 approved: Ava
+ * Testwash approved “House Wash” ($1.00). <link>". No text goes to a number that texted STOP to the
+ * company (public.sms_stops).
+ *
  * Each person hears in their own language (profiles.locale): the notifications themselves are
  * stored in English and read by their shape (packages/core/src/i18n/es/notices.ts), and the email's
  * and text's own words are translated here.
  */
-import { byEmail, byText, DEFAULT_NOTIFICATION_PREFS, isPlaceholderEmail, notificationTopic, type NotificationChannel, type NotificationTopic } from "@crewtavo/core";
+import { byEmail, byText, defaultNotificationPrefs, isPlaceholderEmail, notificationTopic, type NotificationChannel, type NotificationTopic } from "@crewtavo/core";
 import { translator } from "@crewtavo/core/i18n";
 import { installSpanish } from "@crewtavo/core/i18n/es";
 import { translateNotice } from "@crewtavo/core/i18n/patterns";
@@ -29,6 +36,7 @@ import { renderEmail } from "../lib/email";
 import { sendEmail, sendProblem, sendSms, smsReady } from "../lib/notify";
 import { reportError } from "../lib/monitoring";
 import { adminClient } from "../lib/supabase";
+import { stoppedNumbers } from "./recipients";
 import { sendPush } from "../lib/webpush";
 
 /** What has happened by each channel so far; a channel that isn't there is still to do. */
@@ -69,29 +77,36 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
     if (settleError) throw new Error(settleError.message);
   };
 
-  // Read in the app already: there's nothing to send.
-  const read = claimed.filter((r) => r.read_at);
+  // Read in the app already: there's nothing to send. Except approved quotes and payments, which
+  // the owner wants on their phone and in their inbox all the same.
+  const skip = (r: Row) => Boolean(r.read_at) && notificationTopic(r.kind) !== "sales";
+  const read = claimed.filter(skip);
   if (read.length) await settle({ delivered: read.map((r) => r.id) });
-  const rows = claimed.filter((r) => !r.read_at);
+  const rows = claimed.filter((r) => !skip(r));
   if (!rows.length) return counts;
 
   const userIds = [...new Set(rows.map((r) => r.user_id))];
   const companyIds = [...new Set(rows.map((r) => r.company_id))];
-  const [prefs, profiles, companies, devices, subContacts] = await Promise.all([
+  const [prefs, profiles, companies, devices, subContacts, roles] = await Promise.all([
     admin.from("notification_prefs").select("company_id, user_id, email, sms, push").in("user_id", userIds),
     admin.from("profiles").select("user_id, email, phone, full_name, locale").in("user_id", userIds),
     admin.from("companies").select("id, name, email").in("id", companyIds),
     admin.from("push_subscriptions").select("id, user_id, endpoint, p256dh, auth").in("user_id", userIds),
     // A sub's sign-in made by Crewtavo: the phone and email the office keeps for them, as they are now.
     admin.rpc("sub_notice_contacts", { p_users: userIds }),
+    // Their role, for their defaults until they choose (owners get approved quotes and payments by text).
+    admin.from("memberships").select("company_id, user_id, role").in("user_id", userIds),
   ]);
   // Without who they are and how they want to hear, nothing can be sent right. The batch is left as
   // it is, and is claimed again when its five minutes run out.
   const unread = [prefs, profiles, companies, devices].find((r) => r.error)?.error;
   if (unread) throw new Error(`Couldn't read who to notify: ${unread.message}`);
   if (subContacts.error) reportError(new Error(subContacts.error.message), { task: "notify", step: "sub_notice_contacts" });
+  // Without their role they get everyone's defaults, which still send these by email.
+  if (roles.error) reportError(new Error(roles.error.message), { task: "notify", step: "memberships" });
   const prefsFor = (companyId: string, userId: string): Record<NotificationChannel, string[]> =>
-    prefs.data?.find((p) => p.company_id === companyId && p.user_id === userId) ?? DEFAULT_NOTIFICATION_PREFS;
+    prefs.data?.find((p) => p.company_id === companyId && p.user_id === userId) ??
+    defaultNotificationPrefs((roles.data ?? []).find((m) => m.company_id === companyId && m.user_id === userId)?.role);
   const base = (env.APP_URL ?? "").replace(/\/$/, "");
   const url = (link: string | null) => (base && link ? `${base}${link}` : base || null);
   // Where several at once lead: a sub's job offers and pay to My jobs, Google reviews to Marketing →
@@ -203,13 +218,17 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
       if (forSms.length && phoneTo && (await smsReady(env, companyId))) {
         const ids = forSms.map((i) => i.id);
         const down = smsDown.get(companyId);
-        if (down) {
+        if ((await stoppedNumbers(admin, companyId, [phoneTo])).length) {
+          // Their number texted STOP to the company: never texted, whoever it's for.
+          await note(ids, "sms", "failed");
+          add(never, ids, "sms", "That number asked for texts to stop.");
+        } else if (down) {
           add(later, ids, "sms", down);
         } else {
           const first = shown(forSms[0]!);
           const more = forSms.length > 1 ? t(" (+{count} more)", { count: forSms.length - 1 }) : "";
           const link = url(forSms.length > 1 ? batchLink(forSms) : first.link);
-          const result = await sendSms(env, { to: phoneTo, body: `${company.name}: ${first.title}${more}${link ? ` ${link}` : ""}` }, companyId);
+          const result = await sendSms(env, { to: phoneTo, body: `${textWords(company.name, first, forSms.length)}${more}${link ? ` ${link}` : ""}` }, companyId);
           const reason = result.reason ?? "The text didn't go.";
           if (result.sent) {
             counts.sms++;
@@ -297,4 +316,19 @@ export async function deliverNotifications(env: Env, options: { minAgeSeconds?: 
     }
   }
   return counts;
+}
+
+/**
+ * A text's words before its link. Approved quotes and payments read as the notice itself says, title
+ * and body ("Quote #1966 approved: Ava Testwash approved “House Wash” ($1.00)."), so the owner knows
+ * who and how much without opening the app. Anything else, or several at once: the company's name and
+ * the (first) title.
+ */
+export function textWords(companyName: string, notice: Pick<Row, "kind" | "title" | "body">, count: number): string {
+  const body = (notice.body ?? "").replace(/\s+/g, " ").trim();
+  if (count === 1 && notificationTopic(notice.kind) === "sales" && body && body !== notice.title) {
+    const title = notice.title.trim().replace(/[.:!]+$/, "");
+    return `${title}: ${body.length > 280 ? `${body.slice(0, 279)}…` : body}`;
+  }
+  return `${companyName}: ${notice.title}`;
 }

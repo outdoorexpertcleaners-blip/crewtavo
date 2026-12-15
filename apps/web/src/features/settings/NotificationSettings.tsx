@@ -5,7 +5,7 @@
  */
 import { isPlaceholderEmail } from "@crewtavo/core/email";
 import { marketingOn } from "@crewtavo/core/marketing";
-import { DEFAULT_NOTIFICATION_PREFS, NOTIFICATION_TOPICS, REVIEW_ACCESS_HINT, reviewNoticesFor, SOCIAL_ACCESS_HINT, type NotificationChannel, type NotificationTopic } from "@crewtavo/core/notifications";
+import { defaultNotificationPrefs, NOTIFICATION_TOPICS, REVIEW_ACCESS_HINT, reviewNoticesFor, SOCIAL_ACCESS_HINT, type NotificationChannel, type NotificationTopic } from "@crewtavo/core/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { featureOn } from "@/components/shell/nav";
 import { Button } from "@/components/ui/Button";
@@ -71,6 +71,8 @@ export function NotificationSettings({ phone }: { phone: string | null }) {
   const session = useSession();
   const queryClient = useQueryClient();
   const key = ["notification-prefs", session.company.id, session.userId];
+  // Until they choose: owners also get approved quotes and payments by text (core defaultNotificationPrefs).
+  const DEFAULT_NOTIFICATION_PREFS = defaultNotificationPrefs(session.role);
   const prefs = useQuery({
     queryKey: key,
     queryFn: async () => {
